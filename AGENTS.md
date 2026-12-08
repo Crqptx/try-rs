@@ -57,16 +57,18 @@ try-rs --setup bash                 # (re)write bash integration + .bashrc sourc
 ## Branch / upstream model
 
 - Remotes: `origin` = `Crqptx/try-rs`, `upstream` = `tassiovirginio/try-rs`.
-- `main` fast-forwards to `upstream/main` only — no fork-only commits there.
-  Work on `fix/*` branches; merge `upstream/main` in to sync (expect
-  `shell.rs`/`main.rs` touchpoints).
+- `main` is the fork branch: it tracks `origin/main` and carries all
+  fork-only commits (consolidated there 2026-12-08; the former
+  `fix/windows-shell-detection` branch was deleted after merging). Merge
+  `upstream/main` into `main` to sync (expect `shell.rs`/`main.rs`
+  touchpoints).
 - Versioning: the fork bumps patch after upstream merges (upstream 1.7.17 →
   fork 1.7.18 → 1.7.19). Rule: fork version = upstream patch + fork offset;
   the resulting `Cargo.toml` conflict on merge is the reminder. `flake.nix`
   derives its version from `Cargo.toml`, so it cannot drift. `CHANGELOG.md`
   records fork-only changes — update it in the same commit as a bump.
-- Personal use only: **no upstream PRs, no crates.io/AUR/apt publishing, no
-  push unless the owner asks.** The only workflow is CI
+- Personal use only: **no upstream PRs, no crates.io/AUR/apt publishing.**
+  Pushing `main` to `origin` is the normal sync path. The only workflow is CI
   (`.github/workflows/rust.yml`, fmt + clippy `-D warnings` gates).
   `scripts/release.sh` is the local bump/test/commit helper.
 - Commit format: `fork vX.Y.Z: <summary>` for releases,
