@@ -276,6 +276,7 @@ fn detect_and_setup_shell() -> Result<()> {
 }
 
 /// Clones a git repository into the tries directory.
+#[allow(clippy::too_many_arguments)] // clone pipeline inputs, mirrors the CLI/config surface
 fn handle_clone(
     url: &str,
     destination: Option<String>,

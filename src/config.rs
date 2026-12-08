@@ -194,6 +194,7 @@ pub fn load_configuration() -> AppConfig {
 /// Persist the current configuration to a TOML file at the given path.
 ///
 /// Creates parent directories if they do not exist.
+#[allow(clippy::too_many_arguments)] // mirrors the persisted Config fields one-to-one
 pub fn save_config(
     path: &Path,
     theme: &Theme,

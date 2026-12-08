@@ -138,6 +138,7 @@ impl App {
     }
 
     /// Create a new `App` instance, scanning the given path for entries.
+    #[allow(clippy::too_many_arguments)] // constructor mirrors the persisted settings + scan state
     pub fn new(
         path: PathBuf,
         theme: Theme,
