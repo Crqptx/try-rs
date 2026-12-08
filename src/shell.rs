@@ -32,6 +32,53 @@ const FISH_PICKER_FUNCTION: &str = r#"function try-rs-picker
 end
 "#;
 
+/// Detects the interactive shell the user is running so setup can offer the
+/// correct integration script.
+///
+/// On Windows this matters because `try-rs` may run under PowerShell, git bash
+/// (MINGW), or another shell. We previously hardcoded `PowerShell` for *every*
+/// Windows process, which left git-bash/zsh/fish users without integration —
+/// so `try-rs` ran as the raw binary and printed `cd` instead of evaluating it.
+/// We now inspect `$SHELL` and only fall back to PowerShell when it is unset.
+pub fn detect_shell_type() -> Option<Shell> {
+    if cfg!(windows) {
+        return detect_shell_windows(std::env::var("SHELL").unwrap_or_default().as_str());
+    }
+
+    if std::env::var("NU_VERSION").is_ok() {
+        return Some(Shell::NuShell);
+    }
+
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    if shell.contains("fish") {
+        Some(Shell::Fish)
+    } else if shell.contains("zsh") {
+        Some(Shell::Zsh)
+    } else if shell.contains("bash") {
+        Some(Shell::Bash)
+    } else {
+        None
+    }
+}
+
+/// Pure, testable core of [`detect_shell_type`] for the Windows branch.
+pub fn detect_shell_windows(shell_env: &str) -> Option<Shell> {
+    let lower = shell_env.to_lowercase();
+    if lower.contains("fish") {
+        Some(Shell::Fish)
+    } else if lower.contains("zsh") {
+        Some(Shell::Zsh)
+    } else if lower.contains("bash") {
+        Some(Shell::Bash)
+    } else if lower.contains("nu") {
+        Some(Shell::NuShell)
+    } else {
+        // No recognizable $SHELL (e.g. a real PowerShell session): keep the
+        // prior Windows behavior of defaulting to PowerShell.
+        Some(Shell::PowerShell)
+    }
+}
+
 /// Returns the shell integration script content for the given shell type.
 /// This is used by --setup-stdout to print the content to stdout.
 pub fn get_shell_content(shell: &Shell) -> String {

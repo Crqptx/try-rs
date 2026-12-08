@@ -24,7 +24,7 @@ mod themes;
 mod tui;
 mod utils;
 
-use cli::{Cli, Shell};
+use cli::Cli;
 use config::{AppConfig, load_configuration};
 use shell::{clear_shell_setup, generate_completions, get_shell_content, setup_shell};
 use tui::{App, run_app};
@@ -196,22 +196,7 @@ fn handle_worktree(
 
 /// Detects the current shell and offers to set up shell integration if not configured.
 fn detect_and_setup_shell() -> Result<()> {
-    let shell_type = if cfg!(windows) {
-        Some(Shell::PowerShell)
-    } else if std::env::var("NU_VERSION").is_ok() {
-        Some(Shell::NuShell)
-    } else {
-        let shell = std::env::var("SHELL").unwrap_or_default();
-        if shell.contains("fish") {
-            Some(Shell::Fish)
-        } else if shell.contains("zsh") {
-            Some(Shell::Zsh)
-        } else if shell.contains("bash") {
-            Some(Shell::Bash)
-        } else {
-            None
-        }
-    };
+    let shell_type = shell::detect_shell_type();
 
     if let Some(ref s) = shell_type {
         if !shell::is_shell_integration_configured(s) {

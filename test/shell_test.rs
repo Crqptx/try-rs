@@ -266,3 +266,48 @@ fn all_shells_have_unique_extensions() {
         "All shells should have unique extensions"
     );
 }
+
+// --- detect_shell_windows -------------------------------------------------
+// Regression tests for the Windows shell-detection bug: on Windows, `try-rs`
+// must detect the actual shell (git bash / zsh / fish / nushell) instead of
+// always forcing PowerShell, otherwise those users never get integration and
+// `try-rs` prints `cd` instead of evaluating it.
+
+#[test]
+fn detect_windows_git_bash() {
+    assert_eq!(
+        detect_shell_windows("/bin/bash.exe"),
+        Some(Shell::Bash)
+    );
+    assert_eq!(detect_shell_windows("/usr/bin/bash"), Some(Shell::Bash));
+}
+
+#[test]
+fn detect_windows_zsh() {
+    assert_eq!(detect_shell_windows("/usr/bin/zsh"), Some(Shell::Zsh));
+    assert_eq!(detect_shell_windows("zsh"), Some(Shell::Zsh));
+}
+
+#[test]
+fn detect_windows_fish() {
+    assert_eq!(
+        detect_shell_windows("/usr/local/bin/fish"),
+        Some(Shell::Fish)
+    );
+}
+
+#[test]
+fn detect_windows_nushell() {
+    assert_eq!(
+        detect_shell_windows("/home/user/.cargo/bin/nu.exe"),
+        Some(Shell::NuShell)
+    );
+}
+
+#[test]
+fn detect_windows_powershell_fallback() {
+    // A real PowerShell session has no recognizable $SHELL -> keep old default.
+    assert_eq!(detect_shell_windows(""), Some(Shell::PowerShell));
+    assert_eq!(detect_shell_windows("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"), Some(Shell::PowerShell));
+}
+
