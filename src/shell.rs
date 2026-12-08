@@ -18,8 +18,11 @@ const FISH_PICKER_FUNCTION: &str = r#"function try-rs-picker
         printf "\n"
     end
 
-    set command (command try-rs $picker_args | string collect)
+    set command (TRY_RS_SHELL=fish command try-rs $picker_args | string collect; test $pipestatus[1] -eq 0)
     set command_status $status
+    if test $command_status -ne 0
+        return $command_status
+    end
 
     if test $command_status -eq 0; and test -n "$command"
         eval $command
@@ -27,7 +30,12 @@ const FISH_PICKER_FUNCTION: &str = r#"function try-rs-picker
 
     if status --is-interactive
         printf "\033[A"
-        commandline -f repaint
+        # oh-my-posh caches the prompt; plain repaint keeps the old path after cd.
+        if functions -q omp_repaint_prompt
+            omp_repaint_prompt
+        else
+            commandline -f repaint
+        end
     end
 end
 "#;
@@ -87,9 +95,9 @@ pub fn get_shell_content(shell: &Shell) -> String {
         Shell::Fish => {
             format!(
                 r#"function try-rs
-    # Pass flags/options directly to stdout without capturing
+    # Output-only commands bypass capture; workspace options still navigate.
     for arg in $argv
-        if string match -q -- '-*' $arg
+        if string match -q -- '--help' $arg; or contains -- $arg -h --version -V --setup --setup-stdout --setup-clear --completions
             command try-rs $argv
             return
         end
@@ -97,8 +105,11 @@ pub fn get_shell_content(shell: &Shell) -> String {
 
     # Captures the output of the binary (stdout) which is the "cd" command
     # The TUI is rendered on stderr, so it doesn't interfere.
-    set command (command try-rs $argv | string collect)
+    set command (TRY_RS_SHELL=fish command try-rs $argv | string collect; test $pipestatus[1] -eq 0)
     set command_status $status
+    if test $command_status -ne 0
+        return $command_status
+    end
 
     if test $command_status -eq 0; and test -n "$command"
         eval $command
@@ -114,17 +125,17 @@ end
         Shell::Zsh => {
             format!(
                 r#"try-rs() {{
-    # Pass flags/options directly to stdout without capturing
+    # Output-only commands bypass capture; workspace options still navigate.
     for arg in "$@"; do
         case "$arg" in
-            -*) command try-rs "$@"; return ;;
+            -h|--help|-V|--version|--setup|--setup-stdout|--setup-clear|--completions) command try-rs "$@"; return ;;
         esac
     done
 
     # Captures the output of the binary (stdout) which is the "cd" command
     # The TUI is rendered on stderr, so it doesn't interfere.
     local output
-    output=$(command try-rs "$@")
+    output=$(TRY_RS_SHELL=bash command try-rs "$@") || return $?
 
     if [ -n "$output" ]; then
         eval "$output"
@@ -137,17 +148,17 @@ end
         Shell::Bash => {
             format!(
                 r#"try-rs() {{
-    # Pass flags/options directly to stdout without capturing
+    # Output-only commands bypass capture; workspace options still navigate.
     for arg in "$@"; do
         case "$arg" in
-            -*) command try-rs "$@"; return ;;
+            -h|--help|-V|--version|--setup|--setup-stdout|--setup-clear|--completions) command try-rs "$@"; return ;;
         esac
     done
 
     # Captures the output of the binary (stdout) which is the "cd" command
     # The TUI is rendered on stderr, so it doesn't interfere.
     local output
-    output=$(command try-rs "$@")
+    output=$(TRY_RS_SHELL=bash command try-rs "$@") || return $?
 
     if [ -n "$output" ]; then
         eval "$output"
@@ -161,10 +172,12 @@ end
             format!(
                 r#"# try-rs integration for PowerShell
 function try-rs {{
-    # Pass flags/options directly to stdout without capturing
+    $binaryName = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {{ 'try-rs.exe' }} else {{ 'try-rs' }}
+    $binary = (Get-Command $binaryName -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    # Output-only commands bypass capture; workspace options still navigate.
     foreach ($a in $args) {{
-        if ($a -like '-*') {{
-            & try-rs.exe @args
+        if ($a -in @('-h', '--help', '-V', '--version', '--setup', '--setup-stdout', '--setup-clear', '--completions')) {{
+            & $binary @args
             return
         }}
     }}
@@ -177,10 +190,21 @@ function try-rs {{
     # kernel-level handle redirect set up before the process starts, so it
     # is not affected by console mode changes.
     $tempFile = [System.IO.Path]::GetTempFileName()
-    try-rs.exe @args > $tempFile
-    $command = Get-Content $tempFile -Raw
-    Remove-Item $tempFile -ErrorAction SilentlyContinue
-    if ($command) {{
+    $previousShell = $env:TRY_RS_SHELL
+    $previousEncoding = [Console]::OutputEncoding
+    try {{
+        $env:TRY_RS_SHELL = 'powershell'
+        # Windows PowerShell 5.1 decodes native stdout using the console code page.
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        & $binary @args > $tempFile
+        $commandStatus = $LASTEXITCODE
+        $command = Get-Content $tempFile -Raw
+    }} finally {{
+        [Console]::OutputEncoding = $previousEncoding
+        $env:TRY_RS_SHELL = $previousShell
+        Remove-Item $tempFile -ErrorAction SilentlyContinue
+    }}
+    if ($commandStatus -eq 0 -and $command) {{
         Invoke-Expression $command.Trim()
     }}
 }}
@@ -196,19 +220,19 @@ function try-rs {{
 ] {{
     let all_args = (if $name_or_url == null {{ [] }} else {{ [$name_or_url] }} | append $args)
 
-    # Pass flags/options directly to stdout without capturing
-    if ($all_args | any {{ |arg| $arg | str starts-with '-' }}) {{
+    # Output-only commands bypass capture; workspace options still navigate.
+    if ($all_args | any {{ |arg| $arg in ['-h' '--help' '-V' '--version' '--setup' '--setup-stdout' '--setup-clear' '--completions'] }}) {{
         ^try-rs ...$all_args
         return
     }}
 
     # Capture output. Stderr (TUI) goes directly to terminal.
-    let output = (^try-rs ...$all_args | str trim)
+    let output = (with-env {{ TRY_RS_SHELL: "nu" }} {{ ^try-rs ...$all_args }} | str trim)
 
     if ($output | is-not-empty) {{
         if ($output | str starts-with "cd ") {{
-            # Grabs the path out of stdout returned by the binary and removes the single quotes
-            let path = ($output | str replace --regex '^cd ' '' | str replace --all "'" "" | str replace --all '"' "")
+            # The cd payload is a literal path; never evaluate it as code.
+            let path = ($output | str replace --regex '^cd ' '')
             if ($path | path exists) {{
                 cd $path
             }}
@@ -250,18 +274,21 @@ function __try_rs_get_tries_path
     set -l config_paths "$HOME/.config/try-rs/config.toml" "$HOME/.try-rs/config.toml"
     for config_path in $config_paths
         if test -f $config_path
-            # Try tries_path (supports single or multiple paths with comma)
-            set -l tries_path (command grep -E '^\s*tries_path\s*=' $config_path 2>/dev/null | command sed -E 's/.*=[[:space:]]*"?([^"]*)"?.*/\1/' | command sed "s|~|$HOME|" | string trim)
-            if test -n "$tries_path"
-                # Check if it contains comma (multiple paths)
-                if echo "$tries_path" | command grep -q ","
-                    for path in (string split "," $tries_path)
-                        printf '%s\n' (string trim $path)
+            # Try tries_paths first, then tries_path (same order as try-rs itself).
+            # Both support single or multiple paths separated by comma.
+            for key in tries_paths tries_path
+                set -l tries_path (command grep -E "^[[:space:]]*"{$key}"[[:space:]]*=" $config_path 2>/dev/null | command sed -E 's/.*=[[:space:]]*"?([^"]*)"?.*/\1/' | command sed "s|~|$HOME|g" | string trim)
+                if test -n "$tries_path"
+                    # Check if it contains comma (multiple paths)
+                    if echo "$tries_path" | command grep -q ","
+                        for path in (string split "," $tries_path)
+                            printf '%s\n' (string trim $path)
+                        end
+                    else
+                        printf '%s\n' $tries_path
                     end
-                else
-                    printf '%s\n' $tries_path
+                    return
                 end
-                return
             end
         end
     end
@@ -300,18 +327,22 @@ _try_rs_get_tries_path() {
     
     # Try to read from config file
     local config_paths=("$HOME/.config/try-rs/config.toml" "$HOME/.try-rs/config.toml")
+    local config_path key tries_path
     for config_path in "${config_paths[@]}"; do
         if [[ -f "$config_path" ]]; then
-            # Try tries_path (supports single or multiple paths with comma)
-            local tries_path=$(grep -E '^[[:space:]]*tries_path[[:space:]]*=' "$config_path" 2>/dev/null | sed -E 's/.*=[[:space:]]*"?([^"]*)"?.*/\1/' | sed "s|~|$HOME|" | tr -d '[:space:]')
-            if [[ -n "$tries_path" ]]; then
-                if [[ "$tries_path" == *","* ]]; then
-                    echo "$tries_path" | tr ',' '\n'
-                else
-                    echo "$tries_path"
+            # Try tries_paths first, then tries_path (same order as try-rs itself).
+            # Both support single or multiple paths separated by comma.
+            for key in tries_paths tries_path; do
+                tries_path=$(grep -E "^[[:space:]]*${key}[[:space:]]*=" "$config_path" 2>/dev/null | sed -E 's/.*=[[:space:]]*"?([^"]*)"?.*/\1/' | sed "s|~|$HOME|g" | tr -d '[:space:]')
+                if [[ -n "$tries_path" ]]; then
+                    if [[ "$tries_path" == *","* ]]; then
+                        echo "$tries_path" | tr ',' '\n'
+                    else
+                        echo "$tries_path"
+                    fi
+                    return
                 fi
-                return
-            fi
+            done
         fi
     done
     
@@ -351,18 +382,22 @@ _try_rs_get_tries_path() {
     
     # Try to read from config file
     local config_paths=("$HOME/.config/try-rs/config.toml" "$HOME/.try-rs/config.toml")
+    local config_path key tries_path
     for config_path in "${config_paths[@]}"; do
         if [[ -f "$config_path" ]]; then
-            # Try tries_path (supports single or multiple paths with comma)
-            local tries_path=$(grep -E '^[[:space:]]*tries_path[[:space:]]*=' "$config_path" 2>/dev/null | sed -E 's/.*=[[:space:]]*"?([^"]*)"?.*/\1/' | sed "s|~|$HOME|" | tr -d '[:space:]')
-            if [[ -n "$tries_path" ]]; then
-                if [[ "$tries_path" == *","* ]]; then
-                    echo "$tries_path" | tr ',' '\n'
-                else
-                    echo "$tries_path"
+            # Try tries_paths first, then tries_path (same order as try-rs itself).
+            # Both support single or multiple paths separated by comma.
+            for key in tries_paths tries_path; do
+                tries_path=$(grep -E "^[[:space:]]*${key}[[:space:]]*=" "$config_path" 2>/dev/null | sed -E 's/.*=[[:space:]]*"?([^"]*)"?.*/\1/' | sed "s|~|$HOME|g" | tr -d '[:space:]')
+                if [[ -n "$tries_path" ]]; then
+                    if [[ "$tries_path" == *","* ]]; then
+                        echo "$tries_path" | tr ',' '\n'
+                    else
+                        echo "$tries_path"
+                    fi
+                    return
                 fi
-                return
-            fi
+            done
         fi
     done
     
@@ -372,16 +407,14 @@ _try_rs_get_tries_path() {
 
 _try_rs_complete() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
-    local tries_paths=$(_try_rs_get_tries_path)
     local dirs=""
-    
-    # Split by comma if multiple paths
-    IFS=',' read -ra PATH_ARRAY <<< "$tries_paths"
-    
-    for tries_path in "${PATH_ARRAY[@]}"; do
+    local tries_path dir
+
+    # _try_rs_get_tries_path prints one path per line
+    while IFS= read -r tries_path; do
         # Trim whitespace
         tries_path=$(echo "$tries_path" | xargs)
-        
+
         if [[ -d "$tries_path" ]]; then
             # Get list of directories
             while IFS= read -r dir; do
@@ -390,7 +423,7 @@ _try_rs_complete() {
                 fi
             done < <(ls -1 "$tries_path" 2>/dev/null)
         fi
-    done
+    done < <(_try_rs_get_tries_path)
     
     COMPREPLY=($(compgen -W "$dirs" -- "$cur"))
 }
@@ -414,11 +447,15 @@ Register-ArgumentCompleter -CommandName try-rs -ScriptBlock {
         foreach ($configPath in $configPaths) {
             if (Test-Path $configPath) {
                 $content = Get-Content $configPath -Raw
-                # Try tries_path (supports single or multiple paths with comma)
-                if ($content -match 'tries_path\s*=\s*["'']?([^"'']+)["'']?') {
-                    $triesPaths = $matches[1].Replace('~', $env:USERPROFILE).Trim()
-                    break
+                # Try tries_paths first, then tries_path (same order as try-rs itself).
+                # Both support single or multiple paths separated by comma.
+                foreach ($key in @('tries_paths', 'tries_path')) {
+                    if ($content -match ('(?m)^\s*' + $key + '\s*=\s*["'']?([^"''\r\n]+)["'']?')) {
+                        $triesPaths = $matches[1].Replace('~', $env:USERPROFILE).Trim()
+                        break
+                    }
                 }
+                if ($triesPaths) { break }
             }
         }
     }
@@ -468,18 +505,12 @@ export def __try_rs_get_tries_paths [] {
     
     for config_path in $config_paths {
         if ($config_path | path exists) {
-            let content = (open $config_path | str trim)
-            # Try tries_path (supports single or multiple paths with comma)
-            if ($content =~ 'tries_path\\s*=\\s*"?([^"]+)"?') {
-                let path = ($content | parse -r 'tries_path\\s*=\\s*"?([^"]+)"?' | get capture0.0? | default "")
-                if ($path | is-not-empty) {
-                    # Check if contains comma (multiple paths)
-                    if ($path | str contains ",") {
-                        return ($path | split row "," | each { |s| ($s | str trim | str replace "~" $env.HOME) })
-                    else
-                        return ([($path | str replace "~" $env.HOME)])
-                    }
-                }
+            let config = (open $config_path)
+            # Try tries_paths first, then tries_path (same order as try-rs itself).
+            # Both support single or multiple paths separated by comma.
+            let path = ($config.tries_paths? | default ($config.tries_path? | default ""))
+            if ($path | is-not-empty) {
+                return ($path | split row "," | each { |s| ($s | str trim | str replace "~" $env.HOME) } | where { |s| $s | is-not-empty })
             }
         }
     }
@@ -514,49 +545,50 @@ pub fn get_completion_script_only(shell: &Shell) -> String {
             r#"# try-rs tab completion for directory names
 # Add this to your Nushell config
 
-def __try_rs_get_tries_path [] {
+def __try_rs_get_tries_paths [] {
     if ($env.TRY_PATH? | is-not-empty) {
-        return $env.TRY_PATH
+        return ($env.TRY_PATH | split row "," | each { |s| $s | str trim })
     }
-    
+
     let config_paths = [
         ($env.HOME | path join ".config" "try-rs" "config.toml"),
         ($env.HOME | path join ".try-rs" "config.toml")
     ]
-    
+
     for config_path in $config_paths {
         if ($config_path | path exists) {
-            let content = (open $config_path | str trim)
-            if ($content =~ 'tries_path\\s*=\\s*"?([^"]+)"?') {
-                let path = ($content | parse -r 'tries_path\\s*=\\s*"?([^"]+)"?' | get capture0.0? | default "")
-                if ($path | is-not-empty) {
-                    return ($path | str replace "~" $env.HOME)
-                }
+            let config = (open $config_path)
+            # Try tries_paths first, then tries_path (same order as try-rs itself)
+            let path = ($config.tries_paths? | default ($config.tries_path? | default ""))
+            if ($path | is-not-empty) {
+                return ($path | split row "," | each { |s| ($s | str trim | str replace "~" $env.HOME) } | where { |s| $s | is-not-empty })
             }
         }
     }
-    
-    ($env.HOME | path join "work" "tries")
+
+    [($env.HOME | path join "work" "tries")]
 }
 
 def __try_rs_complete [context: string] {
-    let tries_path = (__try_rs_get_tries_path)
-    
-    if ($tries_path | path exists) {
-        ls $tries_path | where type == "dir" | get name | path basename
-    } else {
-        []
+    mut all_dirs = []
+    for tries_path in (__try_rs_get_tries_paths) {
+        if ($tries_path | path exists) {
+            let dirs = (ls $tries_path | where type == "dir" | get name | path basename)
+            $all_dirs = ($all_dirs | append $dirs)
+        }
     }
+    $all_dirs
 }
 
 # Register completion
 export extern try-rs [
     name_or_url?: string@__try_rs_complete
     destination?: string
+    ...words: string
     --setup: string
     --setup-stdout: string
     --completions: string
-    --shallow-clone(-s)
+    --full-clone(-f)
     --worktree(-w): string
 ]
 "#.to_string()
@@ -815,7 +847,7 @@ pub fn clear_shell_setup() -> Result<()> {
     }
 
     eprintln!("Detected shells: {:?}\n", installed_shells);
-    
+
     eprintln!("Files to be removed:");
 
     for shell in &installed_shells {
@@ -868,12 +900,14 @@ fn clear_shell_config(shell: &Shell) -> Result<()> {
     let rc_files = match shell {
         Shell::Zsh => vec![home_dir.join(".zshrc")],
         Shell::Bash => vec![home_dir.join(".bashrc")],
-        Shell::NuShell => vec![dirs::config_dir()
-            .expect("Could not find config directory")
-            .join("nushell")
-            .join("config.nu")],
+        Shell::NuShell => vec![
+            dirs::config_dir()
+                .expect("Could not find config directory")
+                .join("nushell")
+                .join("config.nu"),
+        ],
         Shell::PowerShell => {
-             let profile_path_ps7 = home_dir
+            let profile_path_ps7 = home_dir
                 .join("Documents")
                 .join("PowerShell")
                 .join("Microsoft.PowerShell_profile.ps1");
@@ -882,7 +916,7 @@ fn clear_shell_config(shell: &Shell) -> Result<()> {
                 .join("WindowsPowerShell")
                 .join("Microsoft.PowerShell_profile.ps1");
             vec![profile_path_ps7, profile_path_ps5]
-        },
+        }
         _ => vec![],
     };
 
@@ -901,12 +935,14 @@ fn remove_source_from_rc(rc_path: &std::path::Path) -> Result<()> {
     if content.contains("try-rs") {
         let mut lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
         let initial_count = lines.len();
-        
+
         // Remove lines containing try-rs integration marker or typical source commands
         lines.retain(|line| {
-            !line.contains("# try-rs integration") && 
-            !(line.contains("source") && line.contains("try-rs")) &&
-            !(line.contains(".") && line.contains("try-rs") && rc_path.extension().map_or(false, |ext| ext == "ps1"))
+            !line.contains("# try-rs integration")
+                && !(line.contains("source") && line.contains("try-rs"))
+                && !(line.contains(".")
+                    && line.contains("try-rs")
+                    && rc_path.extension().map_or(false, |ext| ext == "ps1"))
         });
 
         if lines.len() < initial_count {
@@ -947,4 +983,3 @@ fn get_shell_config_paths(shell: &Shell) -> Vec<PathBuf> {
 
     paths
 }
-

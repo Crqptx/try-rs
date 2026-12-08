@@ -68,6 +68,38 @@ fn extract_repo_name_fallback() {
 }
 
 #[test]
+fn parses_github_pull_request_url() {
+    assert_eq!(
+        parse_github_pull_request_url("https://github.com/owner/repo/pull/123"),
+        Some(("https://github.com/owner/repo.git".to_string(), 123))
+    );
+}
+
+#[test]
+fn parses_github_pull_request_url_with_suffix_and_query() {
+    assert_eq!(
+        parse_github_pull_request_url("https://www.github.com/owner/repo.git/pull/42/files?x=1"),
+        Some(("https://github.com/owner/repo.git".to_string(), 42))
+    );
+}
+
+#[test]
+fn parses_github_pull_request_url_rejects_non_pr_urls() {
+    assert_eq!(
+        parse_github_pull_request_url("https://github.com/owner/repo"),
+        None
+    );
+    assert_eq!(
+        parse_github_pull_request_url("https://example.com/owner/repo/pull/42"),
+        None
+    );
+    assert_eq!(
+        parse_github_pull_request_url("https://github.com/owner/repo/pull/0"),
+        None
+    );
+}
+
+#[test]
 fn extract_prefix_date_valid() {
     let result = extract_prefix_date("2024-06-15 my-project");
     assert!(result.is_some());
@@ -477,4 +509,123 @@ fn generate_prefix_date_consistency() {
     assert_eq!(date1.len(), 10);
     assert!(date1.chars().nth(4).unwrap() == '-');
     assert!(date1.chars().nth(7).unwrap() == '-');
+}
+
+#[test]
+fn extract_prefix_date_with_dash_separator() {
+    let (_, rest) = extract_prefix_date("2024-06-15-my-project").unwrap();
+    assert_eq!(rest, "my-project");
+}
+
+#[test]
+fn extract_prefix_date_with_underscore_and_dot_separators() {
+    assert_eq!(extract_prefix_date("2024-06-15_idea").unwrap().1, "idea");
+    assert_eq!(extract_prefix_date("2024-06-15.idea").unwrap().1, "idea");
+}
+
+#[test]
+fn extract_prefix_date_rejects_missing_separator_or_name() {
+    assert!(extract_prefix_date("2024-06-15-").is_none());
+    assert!(extract_prefix_date("2024-06-15x").is_none());
+    assert!(extract_prefix_date("2024-06-151 project").is_none());
+}
+
+#[test]
+fn apply_name_separator_default_keeps_name() {
+    assert_eq!(apply_name_separator("aaa bbb  ccc", " "), "aaa bbb  ccc");
+}
+
+#[test]
+fn apply_name_separator_replaces_whitespace_runs() {
+    assert_eq!(apply_name_separator("aaa bbb  ccc", "-"), "aaa-bbb-ccc");
+    assert_eq!(apply_name_separator(" aaa\tbbb ", "_"), "aaa_bbb");
+    assert_eq!(apply_name_separator("single", "-"), "single");
+}
+
+#[test]
+fn prefix_with_date_uses_separator() {
+    let today = generate_prefix_date(None);
+    assert_eq!(prefix_with_date("idea", None, "-"), format!("{today}-idea"));
+    assert_eq!(prefix_with_date("idea", None, " "), format!("{today} idea"));
+}
+
+#[test]
+fn matching_folders_with_dash_separated_date() {
+    let tmp = TempDir::new("match-dash").unwrap();
+    let base = tmp.path();
+    std::fs::create_dir(base.join("2024-01-15-aaa-bbb")).unwrap();
+
+    let matches = matching_folders("aaa-bbb", &base.to_path_buf());
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].1, "2024-01-15-aaa-bbb");
+}
+
+#[test]
+fn extract_repo_name_from_windows_local_path() {
+    assert_eq!(extract_repo_name(r"C:\Users\Docker\my-repo.git"), "my-repo");
+    assert_eq!(extract_repo_name(r"\\server\share\my-repo.git"), "my-repo");
+}
+
+// ── Regressions: configurable date_prefix_format ───────────────────
+
+#[test]
+fn extract_prefix_date_with_custom_format() {
+    let (_, rest) =
+        extract_prefix_date_with_format("15-06-2024 my-project", Some("%d-%m-%Y")).unwrap();
+    assert_eq!(rest, "my-project");
+
+    let (_, rest) =
+        extract_prefix_date_with_format("15-06-2024-my-project", Some("%d-%m-%Y")).unwrap();
+    assert_eq!(rest, "my-project");
+}
+
+#[test]
+fn extract_prefix_date_with_format_falls_back_to_default() {
+    // Folders created before the format was changed must still be recognised.
+    let (_, rest) =
+        extract_prefix_date_with_format("2024-06-15 my-project", Some("%d-%m-%Y")).unwrap();
+    assert_eq!(rest, "my-project");
+
+    // The default-only helper keeps its original behaviour.
+    assert!(extract_prefix_date("15-06-2024 my-project").is_none());
+}
+
+#[test]
+fn generate_prefix_date_invalid_format_falls_back_to_default() {
+    // chrono returns fmt::Error for `%Q`; `to_string()` would panic.
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    assert_eq!(generate_prefix_date(Some("%Q")), today);
+    assert_eq!(generate_prefix_date(Some("")), today);
+    assert_eq!(generate_prefix_date(Some("%Q")), generate_prefix_date(None));
+}
+
+#[test]
+fn generate_prefix_date_valid_custom_format() {
+    let expected = Local::now().format("%d-%m-%Y").to_string();
+    assert_eq!(generate_prefix_date(Some("%d-%m-%Y")), expected);
+}
+
+#[test]
+fn matching_folders_with_custom_date_format() {
+    let tmp = TempDir::new("match-custom-format").unwrap();
+    let base = tmp.path();
+    std::fs::create_dir(base.join("06-11-2026-demo")).unwrap();
+
+    // The default-only lookup cannot see it...
+    assert!(matching_folders("demo", &base.to_path_buf()).is_empty());
+    // ...but the configured format finds it.
+    let matches = matching_folders_with_format("demo", &base.to_path_buf(), Some("%d-%m-%Y"));
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].1, "06-11-2026-demo");
+}
+
+#[test]
+fn matching_folders_with_format_still_finds_default_dated_folders() {
+    let tmp = TempDir::new("match-mixed-formats").unwrap();
+    let base = tmp.path();
+    std::fs::create_dir(base.join("2024-01-15 demo")).unwrap();
+    std::fs::create_dir(base.join("06-11-2026 demo")).unwrap();
+
+    let matches = matching_folders_with_format("demo", &base.to_path_buf(), Some("%d-%m-%Y"));
+    assert_eq!(matches.len(), 2);
 }

@@ -29,15 +29,56 @@ use config::{AppConfig, load_configuration};
 use shell::{clear_shell_setup, generate_completions, get_shell_content, setup_shell};
 use tui::{App, run_app};
 
-use crate::utils::{SelectionResult, generate_prefix_date};
+use crate::utils::{
+    DEFAULT_NAME_SEPARATOR, SelectionResult, apply_name_separator, generate_prefix_date,
+    prefix_with_date,
+};
 
 /// Prints the cd/editor command to stdout for the shell wrapper to eval.
 fn print_cd_or_editor(path: &std::path::Path, open_editor: bool, editor_cmd: &Option<String>) {
     if open_editor && let Some(cmd) = editor_cmd {
-        println!("{} '{}'", cmd, path.to_string_lossy());
+        println!("{} {}", cmd, shell_path(path));
+    } else if std::env::var("TRY_RS_SHELL").as_deref() == Ok("nu") {
+        println!("cd {}", path.display());
+    } else if std::env::var("TRY_RS_SHELL").as_deref() == Ok("powershell")
+        || cfg!(windows) && std::env::var("TRY_RS_SHELL").is_err()
+    {
+        println!("Set-Location -LiteralPath {}", shell_path(path));
     } else {
-        println!("cd '{}'", path.to_string_lossy());
+        println!("cd {}", shell_path(path));
     }
+}
+
+/// Quote a path as literal data for the shell consuming stdout.
+fn shell_path(path: &std::path::Path) -> String {
+    let shell = std::env::var("TRY_RS_SHELL").unwrap_or_else(|_| {
+        if cfg!(windows) {
+            "powershell".into()
+        } else {
+            std::env::var("SHELL").unwrap_or_default()
+        }
+    });
+    quote_shell_path(path, &shell)
+}
+
+fn quote_shell_path(path: &std::path::Path, shell: &str) -> String {
+    let path = path.to_string_lossy();
+    if shell.contains("nu") {
+        let mut hashes = "#".to_string();
+        while path.contains(&format!("'{hashes}")) {
+            hashes.push('#');
+        }
+        return format!("r{hashes}'{path}'{hashes}");
+    }
+    if shell.contains("powershell") || shell.contains("pwsh") {
+        return format!("'{}'", path.replace('\'', "''"));
+    }
+    let path = if shell.contains("fish") {
+        path.replace('\\', "\\\\")
+    } else {
+        path.into_owned()
+    };
+    format!("'{}'", path.replace('\'', "'\\''"))
 }
 
 #[cfg(not(windows))]
@@ -123,12 +164,29 @@ fn compute_inline_picker_area(
     ))
 }
 
+struct TerminalGuard {
+    alternate: bool,
+    active: bool,
+}
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = disable_raw_mode();
+            if self.alternate {
+                let _ = execute!(io::stderr(), LeaveAlternateScreen);
+            }
+            let _ = execute!(io::stderr(), crossterm::cursor::Show);
+        }
+    }
+}
+
 /// Handles the --worktree flag: creates a git worktree in the tries dir.
 fn handle_worktree(
     branch_name: &str,
     tries_dir: &std::path::Path,
     apply_date_prefix: Option<bool>,
     date_prefix_format: Option<&str>,
+    name_separator: &str,
 ) -> Result<()> {
     if !utils::is_inside_git_repo(".") {
         eprintln!("Error: Not inside a git repository.");
@@ -138,14 +196,14 @@ fn handle_worktree(
 
     let mut folder_name = branch_name.to_string();
     if Some(true) == apply_date_prefix {
-        folder_name = format!("{} {}", generate_prefix_date(date_prefix_format), folder_name);
+        folder_name = prefix_with_date(&folder_name, date_prefix_format, name_separator);
     }
 
     let new_path = tries_dir.join(&folder_name);
 
     if new_path.exists() {
         eprintln!("Worktree at '{}' already exists.", folder_name);
-        println!("cd '{}'", new_path.to_string_lossy());
+        print_cd_or_editor(&new_path, false, &None);
         return Ok(());
     }
 
@@ -183,7 +241,7 @@ fn handle_worktree(
 
     match status {
         Ok(s) if s.success() => {
-            println!("cd '{}'", new_path.to_string_lossy());
+            print_cd_or_editor(&new_path, false, &None);
         }
         _ => {
             eprintln!("Error: Failed to create worktree.");
@@ -197,6 +255,10 @@ fn handle_worktree(
 /// Detects the current shell and offers to set up shell integration if not configured.
 fn detect_and_setup_shell() -> Result<()> {
     let shell_type = shell::detect_shell_type();
+
+    if !io::stdin().is_terminal() {
+        return Ok(());
+    }
 
     if let Some(ref s) = shell_type {
         if !shell::is_shell_integration_configured(s) {
@@ -222,13 +284,21 @@ fn handle_clone(
     tries_dir: &std::path::Path,
     apply_date_prefix: Option<bool>,
     date_prefix_format: Option<&str>,
+    name_separator: &str,
     open_editor: bool,
     editor_cmd: &Option<String>,
 ) -> Result<()> {
-    let repo_name = utils::extract_repo_name(url);
-    let mut folder_name = destination.unwrap_or(repo_name);
+    let pull_request = utils::parse_github_pull_request_url(url);
+    let clone_url = pull_request
+        .as_ref()
+        .map(|(clone_url, _)| clone_url.as_str())
+        .unwrap_or(url);
+    let repo_name = utils::extract_repo_name(clone_url);
+    let mut folder_name = destination
+        .map(|d| apply_name_separator(&d, name_separator))
+        .unwrap_or(repo_name);
     if Some(true) == apply_date_prefix {
-        folder_name = format!("{} {}", generate_prefix_date(date_prefix_format), folder_name);
+        folder_name = prefix_with_date(&folder_name, date_prefix_format, name_separator);
     }
 
     let new_path = tries_dir.join(&folder_name);
@@ -238,10 +308,11 @@ fn handle_clone(
     cmd.arg("clone");
     if !full_clone {
         cmd.arg("--depth").arg("1");
+        cmd.arg("--shallow-submodules");
     }
 
     let status = cmd
-        .arg(url)
+        .arg(clone_url)
         .arg(&new_path)
         .arg("--recurse-submodules")
         .arg("--no-single-branch")
@@ -250,8 +321,33 @@ fn handle_clone(
         .status();
 
     match status {
-        Ok(s) if s.success() => print_cd_or_editor(&new_path, open_editor, editor_cmd),
-        _ => eprintln!("Error: Failed to clone the repository."),
+        Ok(s) if s.success() => {
+            if let Some((_, number)) = pull_request {
+                let fetch_ref = format!("pull/{number}/head");
+                let fetch_status = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&new_path)
+                    .arg("fetch")
+                    .arg("origin")
+                    .arg(&fetch_ref)
+                    .status()?;
+                if !fetch_status.success() {
+                    bail!("Failed to fetch GitHub pull request #{number}");
+                }
+
+                let checkout_status = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&new_path)
+                    .args(["checkout", "--detach", "FETCH_HEAD"])
+                    .status()?;
+                if !checkout_status.success() {
+                    bail!("Failed to check out GitHub pull request #{number}");
+                }
+            }
+            print_cd_or_editor(&new_path, open_editor, editor_cmd)
+        }
+        Ok(status) => bail!("Failed to clone the repository (exit status: {status})"),
+        Err(err) => return Err(err.into()),
     }
 
     Ok(())
@@ -263,13 +359,16 @@ fn handle_new_folder(
     tries_dir: &std::path::Path,
     apply_date_prefix: Option<bool>,
     date_prefix_format: Option<&str>,
+    name_separator: &str,
     open_editor: bool,
     editor_cmd: &Option<String>,
 ) -> Result<()> {
-    let mut new_name = name.to_string();
-    let date_prefix = generate_prefix_date(date_prefix_format);
-    if Some(true) == apply_date_prefix && !new_name.starts_with(&date_prefix) {
-        new_name = format!("{date_prefix} {new_name}");
+    let mut new_name = apply_name_separator(name, name_separator);
+    if Some(true) == apply_date_prefix {
+        let date_prefix = generate_prefix_date(date_prefix_format);
+        if !new_name.starts_with(&date_prefix) {
+            new_name = prefix_with_date(&new_name, date_prefix_format, name_separator);
+        }
     }
 
     let new_path = tries_dir.join(&new_name);
@@ -300,6 +399,7 @@ fn main() -> Result<()> {
         config_path,
         apply_date_prefix,
         date_prefix_format,
+        name_separator,
         transparent_background,
         show_disk,
         show_preview,
@@ -307,6 +407,8 @@ fn main() -> Result<()> {
         show_right_panel,
         right_panel_width,
     }: AppConfig = load_configuration();
+    let config_name_separator = name_separator.clone();
+    let name_separator = name_separator.unwrap_or_else(|| DEFAULT_NAME_SEPARATOR.to_string());
 
     let resolve_visibility = |cli_show: bool, cli_hide: bool, config_show: Option<bool>| -> bool {
         if !cli_hide {
@@ -356,7 +458,13 @@ fn main() -> Result<()> {
     }
 
     if let Some(ref worktree_branch_name) = cli.worktree {
-        handle_worktree(worktree_branch_name, &tries_dir, apply_date_prefix, date_prefix_format.as_deref())?;
+        handle_worktree(
+            worktree_branch_name,
+            &tries_dir,
+            apply_date_prefix,
+            date_prefix_format.as_deref(),
+            &name_separator,
+        )?;
         return Ok(());
     }
 
@@ -368,30 +476,57 @@ fn main() -> Result<()> {
     let mut open_editor = false;
     let mut selected_dir = tries_dirs[active_tab].clone();
 
-    let (matching_folders, query) = match &cli.name_or_url {
+    // Positional arguments: `<url> [destination]` when cloning, otherwise every
+    // word forms a single experiment name (`try-rs my cool idea`).
+    let (name_or_url, destination) = match &cli.name_or_url {
+        Some(first) if utils::is_git_url(first) => {
+            if !cli.words.is_empty() {
+                eprintln!(
+                    "Error: unexpected arguments after the destination: {}",
+                    cli.words.join(" ")
+                );
+                std::process::exit(1);
+            }
+            (Some(first.clone()), cli.destination.clone())
+        }
+        Some(first) => {
+            let words: Vec<&str> = std::iter::once(first.as_str())
+                .chain(cli.destination.as_deref())
+                .chain(cli.words.iter().map(String::as_str))
+                .collect();
+            (
+                Some(apply_name_separator(&words.join(" "), &name_separator)),
+                None,
+            )
+        }
+        None => (None, None),
+    };
+
+    let (matching_folders, query) = match &name_or_url {
         Some(name) => {
             let folder_name = if utils::is_git_url(name) {
                 let repo_name = utils::extract_repo_name(name);
-                &cli.destination.clone().unwrap_or(repo_name)
+                &destination.clone().unwrap_or(repo_name)
             } else {
                 name
             };
 
             let mut all_matches: Vec<(PathBuf, String)> = Vec::new();
             for dir in &tries_dirs {
-                let matches = utils::matching_folders(folder_name, dir);
+                let matches = utils::matching_folders_with_format(
+                    folder_name,
+                    dir,
+                    date_prefix_format.as_deref(),
+                );
                 all_matches.extend(matches);
             }
 
-            (
-                all_matches,
-                Some(folder_name.to_string()),
-            )
+            (all_matches, Some(folder_name.to_string()))
         }
         None => (Vec::<(PathBuf, String)>::new(), None),
     };
 
-    if let Some(name) = &cli.name_or_url
+    if let Some(name) = &name_or_url
         && matching_folders.len() <= 1
     {
         if matching_folders.is_empty() {
@@ -406,7 +541,7 @@ fn main() -> Result<()> {
         }
     } else {
         let has_multiple_tabs = tries_dirs.len() > 1;
-        
+
         if !has_multiple_tabs && matching_folders.len() > 1 {
             selection_result = matching_folders
                 .into_iter()
@@ -422,6 +557,10 @@ fn main() -> Result<()> {
             }
 
             enable_raw_mode()?;
+            let mut terminal_guard = TerminalGuard {
+                alternate: !cli.inline_picker,
+                active: true,
+            };
             let mut stderr = io::stderr();
             let mut inline_picker_area = None;
 
@@ -470,6 +609,7 @@ fn main() -> Result<()> {
             app.show_legend = show_legend;
             app.right_panel_visible = show_right_panel;
             app.right_panel_width = right_panel_width;
+            app.name_separator = config_name_separator;
             let res = run_app(&mut terminal, app);
 
             disable_raw_mode()?;
@@ -491,6 +631,7 @@ fn main() -> Result<()> {
                 execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
             }
             terminal.show_cursor()?;
+            terminal_guard.active = false;
 
             let (result_selection, result_editor, result_tab) = res?;
             selection_result = result_selection;
@@ -508,11 +649,12 @@ fn main() -> Result<()> {
             if utils::is_git_url(&selection) {
                 handle_clone(
                     &selection,
-                    cli.destination.clone(),
+                    destination.clone(),
                     cli.full_clone,
                     &selected_dir,
                     apply_date_prefix,
                     date_prefix_format.as_deref(),
+                    &name_separator,
                     open_editor,
                     &editor_cmd,
                 )?;
@@ -522,6 +664,7 @@ fn main() -> Result<()> {
                     &selected_dir,
                     apply_date_prefix,
                     date_prefix_format.as_deref(),
+                    &name_separator,
                     open_editor,
                     &editor_cmd,
                 )?;
@@ -531,4 +674,138 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn quotes_powershell_and_nushell_paths() {
+        let path = std::path::Path::new("O'Brien; $x '# end");
+        assert_eq!(
+            quote_shell_path(path, "powershell"),
+            "'O''Brien; $x ''# end'"
+        );
+        assert_eq!(quote_shell_path(path, "nu"), "r##'O'Brien; $x '# end'##");
+    }
+
+    #[test]
+    fn installed_powershell_and_nushell_keep_editor_arguments_literal() {
+        let temporary = tempdir::TempDir::new("try-shell-literals").unwrap();
+        let value = "O'Brien; $(touch INJECTED) '# '## [test] \\ end\nnext";
+        for (program, shell) in [
+            ("pwsh", "powershell"),
+            ("powershell", "powershell"),
+            ("nu", "nu"),
+        ] {
+            let available = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .any(|directory| {
+                    directory.join(program).is_file()
+                        || cfg!(windows) && directory.join(format!("{program}.exe")).is_file()
+                });
+            if !available {
+                continue;
+            }
+            let quoted = quote_shell_path(std::path::Path::new(value), shell);
+            let mut command = std::process::Command::new(program);
+            if shell == "powershell" {
+                command
+                    .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
+                    .arg(format!("[Console]::Write({quoted})"));
+            } else {
+                command
+                    .args(["--no-config-file", "-c"])
+                    .arg(format!("print --no-newline {quoted}"));
+            }
+            let output = command
+                .current_dir(temporary.path())
+                .env("XDG_DATA_HOME", temporary.path().join("data"))
+                .env("XDG_CACHE_HOME", temporary.path().join("cache"))
+                .env("XDG_CONFIG_HOME", temporary.path().join("config"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{program}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                value,
+                "{program}"
+            );
+            assert!(!temporary.path().join("INJECTED").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_guard_restores_real_terminal_after_error() {
+        use std::os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::process::CommandExt,
+        };
+        if std::env::var_os("TRY_RS_TEST_PTY_CHILD").is_some() {
+            let flags = || unsafe {
+                let mut value = std::mem::zeroed();
+                assert_eq!(libc::tcgetattr(0, &mut value), 0);
+                let value: libc::termios = value;
+                (value.c_iflag, value.c_oflag, value.c_cflag, value.c_lflag)
+            };
+            let before = flags();
+            let fail = || -> Result<()> {
+                enable_raw_mode()?;
+                let _guard = TerminalGuard {
+                    alternate: true,
+                    active: true,
+                };
+                assert_ne!(before, flags());
+                bail!("simulated terminal initialization failure")
+            };
+            assert!(fail().is_err());
+            assert_eq!(before, flags());
+            return;
+        }
+        let mut master = -1;
+        let mut slave = -1;
+        unsafe {
+            assert_eq!(
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut()
+                ),
+                0
+            );
+        }
+        let _master = unsafe { fs::File::from_raw_fd(master) };
+        let slave = unsafe { fs::File::from_raw_fd(slave) };
+        let fd = slave.as_raw_fd();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "regression_tests::terminal_guard_restores_real_terminal_after_error",
+            ])
+            .env("TRY_RS_TEST_PTY_CHILD", "1")
+            .stdin(slave.try_clone().unwrap())
+            .stderr(slave.try_clone().unwrap());
+        unsafe {
+            command.pre_exec(move || {
+                if libc::setsid() < 0 || libc::ioctl(fd, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
 }
