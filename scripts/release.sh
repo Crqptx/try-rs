@@ -1,15 +1,16 @@
 #!/bin/bash
-# Script to automate the release process
-# Usage: ./scripts/release.sh [version]
-# Example: ./scripts/release.sh 0.1.53
-#
-# If no version is provided, uses the version from Cargo.toml
-
+# Personal-fork release: bump version, test, commit locally. Nothing is pushed or published.
+# Tagging triggers .github/workflows/github-release.yml (Linux tarball)
+# and release-windows.yml (Windows exe) on the fork. No crates.io/AUR/APT
+# publishing — this fork is for local `cargo install --path .` use.
+# Usage: ./scripts/release.sh [version]   (default: version from Cargo.toml)
 set -e
 
-git pull --ff-only
+if ! git diff --quiet || ! git diff --cached --quiet; then
+    echo "Working tree dirty — commit or stash first." >&2
+    exit 1
+fi
 
-# Get version from argument or Cargo.toml
 if [ -n "$1" ]; then
     VERSION="$1"
 else
@@ -18,48 +19,24 @@ fi
 
 echo "📦 Preparing release v${VERSION}..."
 
-# Update version in Cargo.toml if passed as argument
 if [ -n "$1" ]; then
     echo "📝 Updating Cargo.toml..."
     sed -i "s/^version = \".*\"/version = \"${VERSION}\"/" Cargo.toml
 fi
 
-# Update version in flake.nix
-echo "📝 Updating flake.nix..."
-sed -i "s/version = \".*\";.*# update when releasing/version = \"${VERSION}\";  # update when releasing/" flake.nix
+# flake.nix derives its version from Cargo.toml — nothing to update there.
 
-# Update Cargo.lock
 echo "🔄 Updating Cargo.lock..."
 cargo update --workspace
 
-echo "🧪 Running tests before publishing..."
+echo "🧪 Running tests before committing..."
 cargo test --locked
 
-# Check for changes
-if git diff --quiet; then
-    echo "ℹ️ No changes detected"
-else
-    echo "📤 Committing changes..."
+if ! git diff --quiet; then
+    echo "📤 Committing version bump..."
     git add -A
     git commit -m "chore: bump version to v${VERSION}"
 fi
 
-# Keep the release commit on the branch as well as the tag.
-echo "📤 Pushing release commit..."
-git push origin HEAD
-
-# Create tag
-echo "🏷️ Creating tag v${VERSION}..."
-git tag "v${VERSION}"
-
-# Push the release tag
-echo "🚀 Pushing to repository..."
-git push origin v${VERSION}
-
-echo "✅ Release v${VERSION} completed successfully!"
-echo ""
-echo "GitHub workflow will:"
-echo "  - Create the GitHub release"
-echo "  - Publish to crates.io"
-echo "  - Update the APT repository"
-echo "  - Build Linux and Windows binaries"
+echo "✅ Release v${VERSION} committed locally. Install with: cargo install --path . --force"
+echo "   (Personal fork: no push/tag/publish steps — tag fork-v${VERSION} locally if you want a milestone marker.)"

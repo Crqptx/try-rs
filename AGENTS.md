@@ -27,7 +27,13 @@ version.
   sync (the 2026-12-08 merge to v1.7.17 was clean; expect `shell.rs`/`main.rs`
   touchpoints).
 - Version: fork bumps the patch version after merging upstream
-  (upstream `1.7.17` → fork `1.7.18`). `CHANGELOG.md` records fork-only changes.
+  (upstream `1.7.17` → fork `1.7.18`). Rule for future merges: fork version =
+  new upstream patch + 1 — the resulting `Cargo.toml` conflict is the reminder.
+  `flake.nix` derives its version from `Cargo.toml`, so it cannot drift.
+  `CHANGELOG.md` records fork-only changes.
+- Personal use only: no upstream PRs, no crates.io/AUR/apt publishing. The
+  only workflow left is CI (`.github/workflows/rust.yml`); install from this
+  checkout with `cargo install --path .`.
 - Release-profile is upstream's size profile (`opt-level = "z"`, LTO, strip):
   measured *faster or equal* in startup than `opt-level = 3` (19.4 ms vs
   21.2 ms `--help`, 923 KB vs 1.3 MB) — do not re-litigate without new data.

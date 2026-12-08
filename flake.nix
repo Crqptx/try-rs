@@ -26,7 +26,7 @@
         packages.try-rs = pkgs.rustPlatform.buildRustPackage {
           pname = "try-rs";
 
-          version = "1.7.17";  # update when releasing new version
+          version = (builtins.fromTOML (readFile ./Cargo.toml)).package.version;
 
           src = self; # uses the repo itself as source
 
@@ -38,7 +38,7 @@
 
           meta = with pkgs.lib; {
             description = "Temporary workspace manager with TUI";
-            homepage = "https://github.com/tassiovirginio/try-rs";
+            homepage = "https://github.com/Crqptx/try-rs";
             license = licenses.mit;
             mainProgram = "try-rs";
           };

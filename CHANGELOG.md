@@ -31,3 +31,16 @@ Upstream history remains the source of truth for everything up to v1.7.17
   `opt-level = "z"` startup was faster than `opt-level = 3`
   (19.4 ms vs 21.2 ms median `--help`, 923 KB vs 1.3 MB binary).
 - Removed stray empty `package-lock.json` (no tool in this repo consumes it).
+- Personal-use cleanup: publishing workflows deleted (crates.io, AUR, APT,
+  deb, GitHub Release assets, VHS, FUNDING) — only the CI workflow remains,
+  now triggering on `fix/**` branches with fmt + clippy (`-D warnings`) gates.
+  `scripts/release.sh` slimmed to local bump/test/commit (no push/tag/publish).
+  `[package.metadata.deb]` dropped with the deb workflow; `flake.nix` derives
+  its version from `Cargo.toml` and points its homepage at this fork.
+- README accuracy pass: all 29 themes listed, config example fixed (valid
+  TOML, `tries_paths` + `theme`), CLI table completed (`--setup-clear`,
+  right-panel flags, `--inline-height` requirement), shallow-clone default
+  and worktree semantics stated, Windows shell story corrected (detected
+  from `$SHELL`, PowerShell fallback, no cmd.exe), Ctrl+R rename and
+  theme-selector Space/Esc semantics documented, installation collapsed to
+  this fork's local build path.

@@ -623,13 +623,14 @@ fn get_fish_functions_dir() -> PathBuf {
     if let Ok(output) = std::process::Command::new("fish")
         .args(["-c", "echo $__fish_config_dir"])
         .output()
-        && output.status.success() {
-            let output_str = String::from_utf8_lossy(&output.stdout);
-            let path = PathBuf::from(output_str.trim()).join("functions");
-            if path.exists() || path.parent().map(|p| p.exists()).unwrap_or(false) {
-                return path;
-            }
+        && output.status.success()
+    {
+        let output_str = String::from_utf8_lossy(&output.stdout);
+        let path = PathBuf::from(output_str.trim()).join("functions");
+        if path.exists() || path.parent().map(|p| p.exists()).unwrap_or(false) {
+            return path;
         }
+    }
     get_base_config_dir().join("fish").join("functions")
 }
 

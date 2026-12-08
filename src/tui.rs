@@ -914,10 +914,11 @@ pub fn run_app(
         terminal.draw(|f| {
             // Render background if not transparent
             if !app.transparent_background
-                && let Some(bg_color) = app.theme.background {
-                    let background = Block::default().style(Style::default().bg(bg_color));
-                    f.render_widget(background, f.area());
-                }
+                && let Some(bg_color) = app.theme.background
+            {
+                let background = Block::default().style(Style::default().bg(bg_color));
+                f.render_widget(background, f.area());
+            }
 
             let chunks = Layout::default()
                 .direction(Direction::Vertical)
@@ -1912,26 +1913,25 @@ pub fn run_app(
                         if let Some(target_idx) = app.move_folder_state.selected()
                             && let Some(selected_entry) =
                                 app.filtered_entries.get(app.selected_index)
-                            {
-                                let name = selected_entry.name.clone();
-                                let src = app.base_path.join(&name);
-                                let dst = app.tries_dirs[target_idx].join(&name);
-                                if src.exists() && dst.exists() {
-                                    app.status_message =
-                                        Some(format!("Folder '{}' already exists in target", name));
-                                } else if let Err(e) = utils::move_workspace(&src, &dst) {
-                                    app.status_message =
-                                        Some(format!("Error moving folder: {}", e));
-                                } else {
-                                    app.all_entries.retain(|e| e.name != name);
-                                    app.update_search();
-                                    app.status_message = Some(format!(
-                                        "Moved '{}' to {}",
-                                        name,
-                                        app.tries_dirs[target_idx].display()
-                                    ));
-                                }
+                        {
+                            let name = selected_entry.name.clone();
+                            let src = app.base_path.join(&name);
+                            let dst = app.tries_dirs[target_idx].join(&name);
+                            if src.exists() && dst.exists() {
+                                app.status_message =
+                                    Some(format!("Folder '{}' already exists in target", name));
+                            } else if let Err(e) = utils::move_workspace(&src, &dst) {
+                                app.status_message = Some(format!("Error moving folder: {}", e));
+                            } else {
+                                app.all_entries.retain(|e| e.name != name);
+                                app.update_search();
+                                app.status_message = Some(format!(
+                                    "Moved '{}' to {}",
+                                    name,
+                                    app.tries_dirs[target_idx].display()
+                                ));
                             }
+                        }
                         app.mode = AppMode::Normal;
                     }
                     _ => {}

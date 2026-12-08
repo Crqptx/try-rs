@@ -23,7 +23,9 @@ fn rng(seed: u64) -> impl FnMut() -> u64 {
 
 fn word(r: &mut impl FnMut() -> u64, alphabet: &[char], max_len: usize) -> String {
     let len = 1 + (r() as usize % max_len);
-    (0..len).map(|_| alphabet[(r() as usize) % alphabet.len()]).collect()
+    (0..len)
+        .map(|_| alphabet[(r() as usize) % alphabet.len()])
+        .collect()
 }
 
 #[test]
@@ -80,9 +82,18 @@ fn parse_github_pr_url_roundtrips_constructed_urls() {
             );
         }
         // Zero is not a PR number; empty owner is not a repo.
-        assert_eq!(parse_github_pull_request_url(&format!("https://github.com/{owner}/{repo}/pull/0")), None);
-        assert_eq!(parse_github_pull_request_url(&format!("https://github.com//{repo}/pull/{n}")), None);
-        assert_eq!(parse_github_pull_request_url(&format!("https://github.com/{owner}/{repo}/issues/{n}")), None);
+        assert_eq!(
+            parse_github_pull_request_url(&format!("https://github.com/{owner}/{repo}/pull/0")),
+            None
+        );
+        assert_eq!(
+            parse_github_pull_request_url(&format!("https://github.com//{repo}/pull/{n}")),
+            None
+        );
+        assert_eq!(
+            parse_github_pull_request_url(&format!("https://github.com/{owner}/{repo}/issues/{n}")),
+            None
+        );
     }
 }
 
@@ -91,7 +102,9 @@ fn name_separator_is_idempotent_and_whitespace_free() {
     let mut r = rng(0x1357);
     let alphabet: Vec<char> = "abcXYZ019".chars().collect();
     for _ in 0..300 {
-        let words: Vec<String> = (0..1 + (r() as usize % 5)).map(|_| word(&mut r, &alphabet, 8)).collect();
+        let words: Vec<String> = (0..1 + (r() as usize % 5))
+            .map(|_| word(&mut r, &alphabet, 8))
+            .collect();
         let sep_ws = [' ', '\t'];
         let mut joined = String::new();
         for (i, w) in words.iter().enumerate() {
@@ -104,13 +117,26 @@ fn name_separator_is_idempotent_and_whitespace_free() {
         }
         for sep in ["-", "_", "."] {
             let once = apply_name_separator(&joined, sep);
-            assert!(!once.chars().any(char::is_whitespace), "whitespace survived in {once:?}");
+            assert!(
+                !once.chars().any(char::is_whitespace),
+                "whitespace survived in {once:?}"
+            );
             let parts: Vec<&str> = once.split(sep).collect();
-            assert_eq!(parts, words, "words not preserved for {joined:?} sep {sep:?}");
-            assert_eq!(apply_name_separator(&once, sep), once, "not idempotent for {once:?}");
+            assert_eq!(
+                parts, words,
+                "words not preserved for {joined:?} sep {sep:?}"
+            );
+            assert_eq!(
+                apply_name_separator(&once, sep),
+                once,
+                "not idempotent for {once:?}"
+            );
         }
         // Default separator is the identity, whitespace runs preserved.
-        assert_eq!(apply_name_separator(&joined, DEFAULT_NAME_SEPARATOR), joined);
+        assert_eq!(
+            apply_name_separator(&joined, DEFAULT_NAME_SEPARATOR),
+            joined
+        );
     }
 }
 
@@ -147,7 +173,11 @@ fn expand_path_tilde_and_passthrough_properties() {
         assert_eq!(expand_path(&format!("~/{suffix}")), home.join(suffix));
     }
     for plain in ["relative/path", "a/../b", "/abs/path", ""] {
-        assert_eq!(expand_path(plain), PathBuf::from(plain), "must be unchanged: {plain:?}");
+        assert_eq!(
+            expand_path(plain),
+            PathBuf::from(plain),
+            "must be unchanged: {plain:?}"
+        );
     }
 }
 
@@ -181,11 +211,20 @@ fn matching_folders_matches_oracle_over_random_trees() {
     };
     assert_eq!(found("alpha", None), vec!["alpha".to_string()]);
     assert_eq!(found("delta", None), vec!["2026-01-02-delta".to_string()]);
-    assert_eq!(found("epsilon", None), vec!["2026-12-31-epsilon".to_string()]);
+    assert_eq!(
+        found("epsilon", None),
+        vec!["2026-12-31-epsilon".to_string()]
+    );
     assert_eq!(found("zeta", None), Vec::<String>::new());
-    assert_eq!(found("zeta", Some("%d.%m.%Y")), vec!["02.01.2026-zeta".to_string()]);
+    assert_eq!(
+        found("zeta", Some("%d.%m.%Y")),
+        vec!["02.01.2026-zeta".to_string()]
+    );
     assert_eq!(found("broken", None), Vec::<String>::new());
-    assert_eq!(found("2026-13-45-broken", None), vec!["2026-13-45-broken".to_string()]);
+    assert_eq!(
+        found("2026-13-45-broken", None),
+        vec!["2026-13-45-broken".to_string()]
+    );
     assert!(found("nonexistent", None).is_empty());
 }
 

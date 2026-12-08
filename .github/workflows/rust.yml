@@ -2,7 +2,7 @@ name: Rust Cargo Build and Test
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "fix/**"]
   pull_request:
     branches: ["main"]
 
@@ -14,6 +14,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Format check
+        run: cargo fmt --check
+      - name: Clippy (warnings denied)
+        run: cargo clippy --all-targets --locked -- -D warnings
       - name: Build
         run: cargo build --verbose --locked
       - name: Run tests

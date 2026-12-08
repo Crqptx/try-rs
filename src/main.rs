@@ -261,16 +261,17 @@ fn detect_and_setup_shell() -> Result<()> {
     }
 
     if let Some(ref s) = shell_type
-        && !shell::is_shell_integration_configured(s) {
-            eprintln!("Detected shell: {:?}", s);
-            eprint!("Shell integration not configured. Do you want to set it up? [Y/n] ");
-            io::stderr().flush()?;
-            let mut input = String::new();
-            io::stdin().read_line(&mut input)?;
-            if input.trim().is_empty() || input.trim().eq_ignore_ascii_case("y") {
-                setup_shell(s)?;
-            }
+        && !shell::is_shell_integration_configured(s)
+    {
+        eprintln!("Detected shell: {:?}", s);
+        eprint!("Shell integration not configured. Do you want to set it up? [Y/n] ");
+        io::stderr().flush()?;
+        let mut input = String::new();
+        io::stdin().read_line(&mut input)?;
+        if input.trim().is_empty() || input.trim().eq_ignore_ascii_case("y") {
+            setup_shell(s)?;
         }
+    }
 
     Ok(())
 }

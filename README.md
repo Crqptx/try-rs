@@ -1,31 +1,15 @@
-<p align="center">
-  <img src="https://raw.githubusercontent.com/tassiovirginio/try-rs.site/refs/heads/main/logo2.png" alt="Centered image" height="150">
-</p>
+# try-rs — personal fork
 
-<p align="center">
-<a href="https://try-rs.org">try-rs.org</a>
-<br>
+> **Personal fork** of [tassiovirginio/try-rs](https://github.com/tassiovirginio/try-rs), based on
+> upstream **v1.7.17** (`e1141a0`) plus the changes in [CHANGELOG.md](CHANGELOG.md).
+> This fork is for local use (`cargo install --path .` from this checkout) — there are no
+> upstream PRs or published releases from it. Maintainer/build notes: [AGENTS.md](AGENTS.md).
+
 A blazing fast, Rust-based workspace manager for your temporary experiments.
-<br>
-</p>
 
-<p align="center">
-  <a href="https://github.com/tassiovirginio/try-rs/actions/workflows/rust.yml">
-    <img src="https://github.com/tassiovirginio/try-rs/actions/workflows/rust.yml/badge.svg" alt="Build Status">
-  </a>
-  <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License">
-  <img src="https://img.shields.io/badge/built_with-Rust-d45500.svg" alt="Rust">
-  <a href="https://github.com/tassiovirginio/try-rs">
-    <img src="https://img.shields.io/badge/nix-ready-brightgreen?logo=nixos" alt="Nix ready">
-  </a>
-  <a href="https://aur.archlinux.org/packages/try-rs-bin">
-    <img src="https://img.shields.io/aur/version/try-rs-bin" alt="AUR version">
-  </a>
-</p>
+**try-rs** is a CLI tool designed to manage the chaos of temporary projects. Instead of cluttering your Desktop or `/tmp` with `test1`, `new-test`, and `final-test`, `try-rs` organizes them into a dedicated tries directory (with optional date-prefixed names), offering a robust TUI (Terminal User Interface) to create, navigate, and clean up your experiments.
 
-**try-rs** is a CLI tool designed to manage the chaos of temporary projects. Instead of cluttering your Desktop or `/tmp` with `test1`, `new-test`, and `final-test`, `try-rs` organizes them into date-prefixed directories, offering a robust TUI (Terminal User Interface) to create, navigate, and clean up your experiments.
-
-![try-rs.gif](https://raw.githubusercontent.com/tassiovirginio/try-rs/refs/heads/main/try-rs.gif)
+![try-rs.gif](try-rs.gif)
 
 ## Features
 
@@ -34,7 +18,7 @@ A blazing fast, Rust-based workspace manager for your temporary experiments.
 | **Blazing Fast**         | Built in Rust, compiled to native binary. No interpreter lag.                          |
 | **Rich TUI**             | Beautiful terminal interface built with [Ratatui](https://github.com/ratatui/ratatui). |
 | **Fuzzy Search**         | Instantly find old experiments with smart matching.                                    |
-| **Auto-Dating**          | Creates directories like `rust-test` automatically.                                    |
+| **Auto-Dating**          | Optional (`apply_date_prefix = true`): creates directories like `2026-12-08 rust-test` automatically. |
 | **Custom Date Format**   | Configure date prefix format using chrono strings (e.g., `%Y-%m-%d`)                   |
 | **Git Integration**      | Auto-clones URLs (`try-rs <url>`) and marks repos with ().                            |
 | **Content Preview**      | Inspect files inside a folder before entering it.                                      |
@@ -44,88 +28,26 @@ A blazing fast, Rust-based workspace manager for your temporary experiments.
 | **Folder Move**          | Move experiments to different directories within the TUI (`Alt+M`)                     |
 | **Tabs**                 | Multiple workspaces in tabs (`←` `→` to switch).                                       |
 | **Configurable**         | Supports XDG Base Directory (view section [Configuration](#configuration)).            |
-| **Multi-Shell Support**  | Supports Fish, Zsh, Bash, Power Shell and Nushell.                                     |
-| **Inline Picker**        | Adds support for a non-fullscreen picker.                                                 |
+| **Multi-Shell Support**  | Supports Fish, Zsh, Bash, PowerShell and Nushell. On Windows the shell is detected from `$SHELL`, falling back to PowerShell; `cmd.exe` is not supported. |
+| **Inline Picker**        | Non-fullscreen picker; the Fish wrapper binds it to `Ctrl+T` (see setup).                  |
 | **Multi-OS Support**     | Supports Linux, macOS and Windows.                                                     |
 | **Shell Tab Completion** | Dynamic tab completion for directory names from your tries path.                       |
 | **Icons Identification** | Supports icons identification projects (` 󰬔     `).                              |
 
 ## Installation
 
-### Prerequisites
-
-- A shell (Fish, Zsh, Bash, Power Shell or Nushell).
-- A **Nerd Font** installed (required for icons like  and 🦀).
-
-### Building from source
+Personal fork — build from this checkout:
 
 ```bash
-git clone https://github.com/tassiovirginio/try-rs.git
+git clone https://github.com/Crqptx/try-rs.git   # or use this checkout directly
 cd try-rs
-cargo install --path . --bin try-rs
+cargo install --path .
+try-rs --setup bash   # or fish / zsh / nu-shell / power-shell, per your shell
 ```
 
-### Cargo install try-rs
+Prerequisites: a supported shell (Fish, Zsh, Bash, PowerShell or Nushell — on Windows the binary detects yours from `$SHELL` and falls back to PowerShell; `cmd.exe` is not supported) and a **Nerd Font** for icons.
 
-```bash
-cargo install try-rs
-```
-
-### Eget
-
-```bash
-eget tassiovirginio/try-rs
-```
-
-### Install in Archlinux
-
-```bash
-yay -S try-rs-bin
-```
-
-### Ubuntu/Debian (APT Repository)
-
-```bash
-# Add the repository
-echo "deb [trusted=yes] https://tassiovirginio.github.io/try-rs stable main" | sudo tee /etc/apt/sources.list.d/try-rs.list
-
-# Update and install
-sudo apt update
-sudo apt install try-rs
-```
-
-### Ubuntu/Debian (.deb manual)
-
-- Download the latest `.deb` for your architecture (amd64/arm64) from the Releases page and install it:
-
-```bash
-# Replace X.Y.Z with the latest version and choose amd64 or arm64
-wget https://github.com/tassiovirginio/try-rs/releases/download/vX.Y.Z/try-rs_X.Y.Z-1_amd64.deb
-sudo apt install ./try-rs_X.Y.Z-1_amd64.deb
-```
-
-- Alternatively, browse all assets at: <https://github.com/tassiovirginio/try-rs/releases>
-
-### Windows (Releases)
-
-- Download the Windows build from the Releases downloads: <https://github.com/tassiovirginio/try-rs/releases/download/>
-- Unzip or place the binary somewhere on your `PATH` (e.g., add the folder to the System Environment `Path`) so you can run `try-rs` from any terminal (PowerShell, Command Prompt).
-
-### Homebrew
-
-```bash
-brew install try-rs
-```
-
-### Nix Install (flakes)
-
-```bash
-nix profile install github:tassiovirginio/try-rs
-```
-
-### Automatic Setup
-
-On the first run, **try-rs** will attempt to detect your shell and ask if you want to automatically configure the shell integration.
+On the first run, **try-rs** will detect your shell and offer to set up shell integration if it is not configured yet.
 
 ## Configuration
 
@@ -182,56 +104,14 @@ try-rs --setup power-shell
 try-rs --setup nu-shell
 ```
 
-### Shell Tab Completion (Optional)
+### Shell Tab Completion
 
-`try-rs` supports dynamic tab completion for directory names in your `tries_path`. When you type `try-rs <partial-name>` and press `<Tab>`, it will suggest existing directories from your tries folder.
-
-To enable tab completion, run:
-
-```bash
-# For Bash
-try-rs --completions bash >> ~/.bashrc
-
-# For Zsh
-try-rs --completions zsh >> ~/.zshrc
-
-# For Fish
-try-rs --completions fish > ~/.config/fish/completions/try-rs.fish
-
-# For PowerShell
-try-rs --completions power-shell >> $PROFILE
-
-# For Nushell
-try-rs --completions nu-shell >> ~/.config/nushell/config.nu
-```
-
-Or generate the completion script to stdout and redirect it manually:
-
-```bash
-try-rs --completions bash
-```
-
-The completion script automatically detects your `tries_path` from:
-1. The `TRY_PATH` environment variable (highest priority)
-2. The `tries_path` setting in your config file
-3. The default `~/work/tries` path
-
-**Example usage:**
-
-If you have folders like `rust-test`, `go-playground`, and `python-ml` in your tries path:
-
-```bash
-$ try-rs ru<Tab>
-# Completes to: try-rs rust-test
-
-$ try-rs go<Tab>
-# Completes to: try-rs go-playground
-
-$ try-rs py<Tab>
-# Completes to: try-rs python-ml
-```
-
-You can also use it with the TUI - typing a partial name will fuzzy-match existing directories.
+`try-rs --setup <shell>` already embeds tab completion. `--completions <shell>` is
+for manual setups only (e.g. printing the script for home-manager). Note the
+generated scripts resolve tries paths from `TRY_PATH`, then the config file at
+`~/.config/try-rs/config.toml` or `~/.try-rs/config.toml`, then `~/work/tries` —
+custom `TRY_CONFIG_DIR`/`XDG_CONFIG_HOME` locations are not detected by the
+generated scripts.
 
 ### 2. Config File
 
@@ -243,17 +123,21 @@ The configuration file is stored in a platform-specific directory:
 | **macOS**   | `$HOME/Library/Application Support`   | `/Users/tassio/Library/Application Support/try-rs` |
 | **Windows** | `{FOLDERID_RoamingAppData}`           | `C:\Users\tassio\AppData\Roaming\try-rs`           |
 
+On every platform, `$TRY_CONFIG_DIR` wins if set, then `$XDG_CONFIG_HOME/try-rs`,
+then the platform config dir above, then `~/.config/try-rs` (see `config_candidates`
+in `src/config.rs`).
+
 By default, experiments are stored in `~/work/tries`. You can customize the path, choose a theme, and configure the editor. To change this, create `config.toml` in the directory shown above:
 
 ```toml
 # config.toml
 
-# Single path (works as before, no tabs)
-tries_path = "~/Development/playground"
+# Multiple paths separated by comma (tabs will appear at the bottom).
+# For a single path use the singular key instead:
+# tries_path = "~/Development/playground"
+tries_paths = "~/Development/playground, ~/Experiments"
 
-# Multiple paths separated by comma (tabs will appear at the bottom)
-tries_path = "~/Development/playground, ~/Experiments"
-
+theme = "Catppuccin Mocha" # optional; unknown names silently fall back to Default
 editor = "code" # Optional: code, nvim, hx, etc.
 apply_date_prefix = true # optional, default is false
 date_prefix_format = "%Y-%m-%d" # optional, default is %Y-%m-%d (chrono format string)
@@ -313,6 +197,19 @@ You can use any of these theme names in your configuration:
 - `"Black & White"`
 - `"Matrix"`
 - `"Tron"`
+- `"Monokai Pro"`
+- `"Solarized Dark"`
+- `"Night Owl"`
+- `"Gruvbox Material"`
+- `"Zenburn"`
+- `"Solarized Light"`
+- `"Monokai Pro Light"`
+- `"Light Owl"`
+- `"Cyberpunk"`
+- `"Paper"`
+- `"Hacker"`
+- `"Ubuntu"`
+- `"Man Page"`
 
 ### 3. Environment Variables
 
@@ -323,6 +220,7 @@ You can also configure **try-rs** using environment variables:
 | `TRY_PATH`          | Overrides the path where experiments are stored.           |
 | `TRY_CONFIG_DIR`    | Overrides the default configuration directory.             |
 | `TRY_CONFIG`        | Overrides the config filename (defaults to `config.toml`). |
+| `XDG_CONFIG_HOME`   | Wins over the platform config dir on every platform.        |
 | `VISUAL` / `EDITOR` | Default editor to use if not specified in `config.toml`.   |
 
 ## Usage
@@ -340,6 +238,7 @@ Simply type try-rs (or your alias) in your terminal.
 | `Enter`                                               | Select directory (or create new if text doesn't match) |
 | `Ctrl+D`                                              | Delete the selected directory (triggers popup)         |
 | `Ctrl+E`                                              | Open in editor (configured in config.toml)             |
+| `Ctrl+R`                                              | Rename the selected directory                          |
 | `Ctrl+T`                                              | Open theme selector                                    |
 | `Ctrl+A`                                              | Open about popup                                       |
 | `Alt+P`                                               | Toggle right panel (disk/preview/etc)                  |
@@ -352,7 +251,8 @@ Simply type try-rs (or your alias) in your terminal.
 | --------------------------------- | -------------------- |
 | `↑` / `↓` / `j` / `k` / `n` / `p` | Navigate themes      |
 | `Enter`                           | Select theme         |
-| `Esc/Ctrl+C`                      | Close theme selector |
+| `Space`                           | Toggle transparent background (preview) |
+| `Esc/Ctrl+C`                      | Restore the original theme and close    |
 
 ## Themes
 
@@ -374,6 +274,19 @@ You can switch between themes at runtime by pressing `Ctrl+T`. The following the
 - **Black & White**
 - **Matrix**
 - **Tron**
+- **Monokai Pro**
+- **Solarized Dark**
+- **Night Owl**
+- **Gruvbox Material**
+- **Zenburn**
+- **Solarized Light**
+- **Monokai Pro Light**
+- **Light Owl**
+- **Cyberpunk**
+- **Paper**
+- **Hacker**
+- **Ubuntu**
+- **Man Page**
 
 ## CLI Commands
 
@@ -383,30 +296,31 @@ You can also bypass the UI:
 | ---------------------------------------------- | ------------------------------------------------------------------- |
 | `try-rs`                                       | Opens the TUI                                                       |
 | `try-rs <name>`                                | Create (or jump to) a named experiment                              |
-| `try-rs <word> <word> ...`                     | Multi-word name, joined with `name_separator` (e.g. `aaa-bbb-ccc`)  |
-| `try-rs <https://github.com/user/repo>`        | Clones a repository into a dated folder                             |
+| `try-rs <word> <word> ...`                     | Multi-word name, joined with `name_separator` (default: space; e.g. `aaa-bbb-ccc` with `name_separator = "-"`) |
+| `try-rs <https://github.com/user/repo>`        | Clones a repository into the tries folder (shallow by default)      |
 | `try-rs <https://github.com/user/repo> <name>` | Clones a repository into a specific folder name (destination)       |
 | `try-rs <https://github.com/user/repo/pull/123>` | Clones the repository and checks out pull request #123             |
-| `try-rs -f <url>` / `try-rs --full-clone`     | Full clone (omit --depth 1) when cloning repositories               |
-| `try-rs -w <name>` / `try-rs --worktree`       | Create a git worktree from current repository (must be inside repo) |
+| `try-rs -f <url>` / `try-rs --full-clone`     | Full clone instead of the default shallow clone (`--depth 1 --shallow-submodules --no-single-branch`) |
+| `try-rs -w <name>` / `try-rs --worktree`       | Create a git worktree from current repository (must be inside repo; creates the branch if missing, jumps if the worktree exists, uses the first tries dir) |
 | `try-rs --setup <shell>`                       | Setup shell integration (fish, zsh, bash, nu-shell, power-shell)    |
-| `try-rs --setup-stdout <shell>`                | Print shell integration script to stdout (for manual setup)         |
-| `try-rs --completions <shell>`                 | Generate shell completion script for tab completion                 |
-| `try-rs --inline-picker [--inline-height <n>]` | Open the picker inline (non-fullscreen) in the current terminal     |
+| `try-rs --setup-stdout <shell>`                | Print shell integration script to stdout (for manual/home-manager setup) |
+| `try-rs --setup-clear`                            | Remove shell integration for all installed shells                   |
+| `try-rs --completions <shell>`                 | Generate shell completion script (manual setups only; `--setup` already embeds completions) |
+| `try-rs --inline-picker [--inline-height <n>]` | Open the picker inline (non-fullscreen). `--inline-height` requires `--inline-picker` (clamped to min 8) |
 | `try-rs --show-preview --show-legend`          | Explicitly show panel sections                                      |
 | `try-rs --hide-preview --hide-disk`            | Explicitly hide panel sections                                      |
+| `try-rs --show-right-panel` / `--hide-right-panel` | Explicitly show/hide the right panel                            |
 | `try-rs --version`                             | Show application version                                            |
 | `try-rs --help`                                | Show help message                                                   |
 
 Note: each `--show-*` flag can be overridden by its `--hide-*` counterpart.
 
-## Contribution
+## Fork notes
 
-Thank you to all the people who already contributed to try-rs!
-
-<a href="https://github.com/tassiovirginio/try-rsgraphs/contributors">
-  <img src="https://contrib.rocks/image?repo=tassiovirginio/try-rs" />
-</a>
+This is a personal fork of [tassiovirginio/try-rs](https://github.com/tassiovirginio/try-rs):
+see [CHANGELOG.md](CHANGELOG.md) for what diverges from upstream v1.7.17 and
+[AGENTS.md](AGENTS.md) for build/install/branch conventions. Upstream remains the
+source for releases of the original project.
 
 ## Inspiration
 

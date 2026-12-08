@@ -275,10 +275,7 @@ fn all_shells_have_unique_extensions() {
 
 #[test]
 fn detect_windows_git_bash() {
-    assert_eq!(
-        detect_shell_windows("/bin/bash.exe"),
-        Some(Shell::Bash)
-    );
+    assert_eq!(detect_shell_windows("/bin/bash.exe"), Some(Shell::Bash));
     assert_eq!(detect_shell_windows("/usr/bin/bash"), Some(Shell::Bash));
 }
 
@@ -308,6 +305,8 @@ fn detect_windows_nushell() {
 fn detect_windows_powershell_fallback() {
     // A real PowerShell session has no recognizable $SHELL -> keep old default.
     assert_eq!(detect_shell_windows(""), Some(Shell::PowerShell));
-    assert_eq!(detect_shell_windows("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"), Some(Shell::PowerShell));
+    assert_eq!(
+        detect_shell_windows("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+        Some(Shell::PowerShell)
+    );
 }
-
