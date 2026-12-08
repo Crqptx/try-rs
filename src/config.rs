@@ -154,11 +154,10 @@ pub fn load_configuration() -> AppConfig {
         if let Some(editor) = config.editor {
             editor_cmd = Some(editor);
         }
-        if let Some(theme_name) = config.theme {
-            if let Some(found_theme) = Theme::all().into_iter().find(|t| t.name == theme_name) {
+        if let Some(theme_name) = config.theme
+            && let Some(found_theme) = Theme::all().into_iter().find(|t| t.name == theme_name) {
                 theme = found_theme;
             }
-        }
         apply_date_prefix = config.apply_date_prefix;
         date_prefix_format = config.date_prefix_format;
         name_separator = config.name_separator;
@@ -233,13 +232,12 @@ pub fn save_config(
     };
 
     let toml_string =
-        toml::to_string(&config).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        toml::to_string(&config).map_err(std::io::Error::other)?;
 
-    if let Some(parent) = path.parent() {
-        if !parent.exists() {
+    if let Some(parent) = path.parent()
+        && !parent.exists() {
             fs::create_dir_all(parent)?;
         }
-    }
 
     let mut file = fs::File::create(path)?;
     file.write_all(toml_string.as_bytes())?;

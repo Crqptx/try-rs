@@ -91,7 +91,7 @@ const DSR: &str = "\x1b[6n";
 fn get_cursor_position_for_inline_picker() -> io::Result<(u16, u16)> {
     #[cfg(windows)]
     {
-        return crossterm::cursor::position();
+        crossterm::cursor::position()
     }
 
     #[cfg(not(windows))]
@@ -260,8 +260,8 @@ fn detect_and_setup_shell() -> Result<()> {
         return Ok(());
     }
 
-    if let Some(ref s) = shell_type {
-        if !shell::is_shell_integration_configured(s) {
+    if let Some(ref s) = shell_type
+        && !shell::is_shell_integration_configured(s) {
             eprintln!("Detected shell: {:?}", s);
             eprint!("Shell integration not configured. Do you want to set it up? [Y/n] ");
             io::stderr().flush()?;
@@ -271,7 +271,6 @@ fn detect_and_setup_shell() -> Result<()> {
                 setup_shell(s)?;
             }
         }
-    }
 
     Ok(())
 }

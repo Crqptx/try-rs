@@ -193,7 +193,7 @@ fn shell_enum_equality() {
 #[test]
 fn shell_enum_clone() {
     let shell = Shell::Zsh;
-    let cloned = shell.clone();
+    let cloned = shell;
     assert_eq!(shell, cloned);
 }
 

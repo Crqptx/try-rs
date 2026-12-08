@@ -250,7 +250,7 @@ fn all_shells_have_unique_extensions() {
         Shell::NuShell,
     ]
     .iter()
-    .map(|s| get_shell_integration_path(s))
+    .map(get_shell_integration_path)
     .collect();
 
     let extensions: Vec<String> = paths

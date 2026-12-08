@@ -623,15 +623,13 @@ fn get_fish_functions_dir() -> PathBuf {
     if let Ok(output) = std::process::Command::new("fish")
         .args(["-c", "echo $__fish_config_dir"])
         .output()
-    {
-        if output.status.success() {
+        && output.status.success() {
             let output_str = String::from_utf8_lossy(&output.stdout);
             let path = PathBuf::from(output_str.trim()).join("functions");
             if path.exists() || path.parent().map(|p| p.exists()).unwrap_or(false) {
                 return path;
             }
         }
-    }
     get_base_config_dir().join("fish").join("functions")
 }
 
@@ -857,15 +855,12 @@ pub fn clear_shell_setup() -> Result<()> {
             eprintln!("  - {}", path.display());
         }
 
-        match shell {
-            Shell::Fish => {
-                let fish_functions = get_fish_functions_dir();
-                eprintln!(
-                    "  - {}",
-                    fish_functions.join("try-rs-picker.fish").display()
-                );
-            }
-            _ => {}
+        if shell == &Shell::Fish {
+            let fish_functions = get_fish_functions_dir();
+            eprintln!(
+                "  - {}",
+                fish_functions.join("try-rs-picker.fish").display()
+            );
         }
     }
 
@@ -942,7 +937,7 @@ fn remove_source_from_rc(rc_path: &std::path::Path) -> Result<()> {
                 && !(line.contains("source") && line.contains("try-rs"))
                 && !(line.contains(".")
                     && line.contains("try-rs")
-                    && rc_path.extension().map_or(false, |ext| ext == "ps1"))
+                    && rc_path.extension().is_some_and(|ext| ext == "ps1"))
         });
 
         if lines.len() < initial_count {

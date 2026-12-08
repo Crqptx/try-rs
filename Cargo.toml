@@ -2,9 +2,8 @@
 
 [package]
 name = "try-rs"
-version = "1.7.17"
+version = "1.7.18"
 authors = ["Tassio Virginio <tassio.virginio@gmail.com>"]
-homepage = "https://github.com/tassiovirginio/try-rs"
 edition = "2024"
 description = "Temporary workspace manager for fast experimentation in the terminal"
 readme = "README.md"
@@ -73,6 +72,11 @@ name = "tui_test"
 path = "test/tui_test.rs"
 test = true
 
+[[test]]
+name = "invariants_test"
+path = "test/invariants_test.rs"
+test = true
+
 [dependencies]
 anyhow = "1.0.102"
 chrono = "0.4.44"
@@ -80,10 +84,12 @@ clap = { version = "4.5.60", features = ["derive"] }
 crossterm = "0.29.0"
 dirs = "6.0.0"
 fuzzy-matcher = "0.3.7"
-libc = "0.2.183"
 ratatui = "0.30.0"
 serde = { version = "1.0.228", default-features = false, features = ["derive"] }
 toml = "1.0.6"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.183"
 
 [dev-dependencies]
 tempdir = "0.3"

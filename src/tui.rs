@@ -6,6 +6,7 @@ use fuzzy_matcher::skim::SkimMatcherV2;
 use ratatui::{prelude::*, widgets::*};
 
 use std::{
+    cmp::Reverse,
     collections::HashSet,
     fs,
     io::{self},
@@ -235,7 +236,7 @@ impl App {
                 }
             }
         }
-        entries.sort_by(|a, b| b.modified.cmp(&a.modified));
+        entries.sort_by_key(|e| Reverse(e.modified));
 
         let themes = Theme::all();
 
@@ -243,7 +244,7 @@ impl App {
         theme_state.select(Some(0));
 
         let mut app = Self {
-            query: query.unwrap_or_else(|| String::new()),
+            query: query.unwrap_or_default(),
             all_entries: entries.clone(),
             filtered_entries: entries,
             selected_index: 0,
@@ -385,7 +386,7 @@ impl App {
                 }
             }
         }
-        self.all_entries.sort_by(|a, b| b.modified.cmp(&a.modified));
+        self.all_entries.sort_by_key(|e| Reverse(e.modified));
     }
 
     /// Check whether any entry exactly matches the current query.
@@ -420,7 +421,7 @@ impl App {
                 })
                 .collect();
 
-            self.filtered_entries.sort_by(|a, b| b.score.cmp(&a.score));
+            self.filtered_entries.sort_by_key(|e| Reverse(e.score));
         }
         self.show_new_option = !self.query.is_empty() && !self.has_exact_match();
         self.selected_index = 0;
@@ -911,12 +912,11 @@ pub fn run_app(
     while !app.should_quit {
         terminal.draw(|f| {
             // Render background if not transparent
-            if !app.transparent_background {
-                if let Some(bg_color) = app.theme.background {
+            if !app.transparent_background
+                && let Some(bg_color) = app.theme.background {
                     let background = Block::default().style(Style::default().bg(bg_color));
                     f.render_widget(background, f.area());
                 }
-            }
 
             let chunks = Layout::default()
                 .direction(Direction::Vertical)
@@ -1908,8 +1908,8 @@ pub fn run_app(
                         app.move_folder_state.select(Some(i));
                     }
                     KeyCode::Enter => {
-                        if let Some(target_idx) = app.move_folder_state.selected() {
-                            if let Some(selected_entry) =
+                        if let Some(target_idx) = app.move_folder_state.selected()
+                            && let Some(selected_entry) =
                                 app.filtered_entries.get(app.selected_index)
                             {
                                 let name = selected_entry.name.clone();
@@ -1931,7 +1931,6 @@ pub fn run_app(
                                     ));
                                 }
                             }
-                        }
                         app.mode = AppMode::Normal;
                     }
                     _ => {}
