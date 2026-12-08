@@ -6,9 +6,39 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-#[derive(Deserialize, Serialize)]
+fn deserialize_tries_paths<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        List(Vec<String>),
+        Single(String),
+    }
+    match Option::<Raw>::deserialize(deserializer)? {
+        Some(Raw::List(v)) => Ok(Some(
+            v.into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        )),
+        Some(Raw::Single(s)) => {
+            let v: Vec<String> = s
+                .split(',')
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect();
+            Ok(if v.is_empty() { None } else { Some(v) })
+        }
+        None => Ok(None),
+    }
+}
+
+#[derive(Deserialize, Serialize, Clone)]
 pub struct Config {
-    pub tries_paths: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_tries_paths")]
+    pub tries_paths: Option<Vec<String>>,
     pub tries_path: Option<String>,
     pub theme: Option<String>,
     pub editor: Option<String>,
@@ -36,6 +66,7 @@ pub fn get_file_config_toml_name() -> String {
 /// `$XDG_CONFIG_HOME/try-rs` or the platform-specific default.
 pub fn get_config_dir() -> PathBuf {
     std::env::var_os("TRY_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| get_base_config_dir().join("try-rs"))
 }
@@ -46,11 +77,12 @@ pub fn get_config_dir() -> PathBuf {
 /// and finally to `~/.config`.
 pub fn get_base_config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(dirs::config_dir)
         .unwrap_or_else(|| {
             dirs::home_dir()
-                .expect("Could not find home directory")
+                .unwrap_or_else(|| PathBuf::from("."))
                 .join(".config")
         })
 }
@@ -63,7 +95,7 @@ fn config_candidates() -> Vec<PathBuf> {
     let config_name = get_file_config_toml_name();
     let mut candidates = Vec::new();
 
-    if let Some(env_dir) = std::env::var_os("TRY_CONFIG_DIR") {
+    if let Some(env_dir) = std::env::var_os("TRY_CONFIG_DIR").filter(|v| !v.is_empty()) {
         candidates.push(PathBuf::from(env_dir).join(&config_name));
     }
     let base_dir = get_base_config_dir();
@@ -83,8 +115,20 @@ fn find_config_path() -> Option<PathBuf> {
 /// Load the configuration from the TOML config file, if it exists and is valid.
 pub fn load_file_config_toml_if_exists() -> Option<Config> {
     let path = find_config_path()?;
-    let contents = fs::read_to_string(&path).ok()?;
-    toml::from_str::<Config>(&contents).ok()
+    let contents = match fs::read_to_string(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("warning: could not read config {}: {e}", path.display());
+            return None;
+        }
+    };
+    match toml::from_str::<Config>(&contents) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            eprintln!("warning: ignoring invalid config {}: {e}", path.display());
+            None
+        }
+    }
 }
 
 /// Aggregated runtime configuration, merging CLI, env, and file sources.
@@ -111,15 +155,26 @@ pub struct AppConfig {
 /// `VISUAL`, `EDITOR`), config file values, built-in defaults.
 pub fn load_configuration() -> AppConfig {
     let default_path = dirs::home_dir()
-        .expect("Folder not found")
+        .unwrap_or_else(|| PathBuf::from("."))
         .join("work")
         .join("tries");
 
     let mut theme = Theme::default();
-    let try_path = std::env::var_os("TRY_PATH");
-    let try_path_specified = try_path.is_some();
-    let mut final_paths: Vec<PathBuf> = if let Some(path) = try_path {
-        vec![path.into()]
+    // TRY_PATH is comma-separated like the config file keys, with the same
+    // trim/expand treatment; an empty value counts as unset (never the CWD).
+    let try_path_list: Vec<PathBuf> = std::env::var_os("TRY_PATH")
+        .map(|v| {
+            v.to_string_lossy()
+                .split(',')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(expand_path)
+                .collect()
+        })
+        .unwrap_or_default();
+    let try_path_specified = !try_path_list.is_empty();
+    let mut final_paths: Vec<PathBuf> = if try_path_specified {
+        try_path_list
     } else {
         vec![default_path.clone()]
     };
@@ -139,19 +194,26 @@ pub fn load_configuration() -> AppConfig {
     let loaded_config_path = find_config_path();
 
     if let Some(config) = load_file_config_toml_if_exists() {
-        let paths_source = config.tries_paths.or(config.tries_path);
+        let cfg_paths: Vec<String> = match config.tries_paths {
+            Some(v) if !v.is_empty() => v,
+            _ => config
+                .tries_path
+                .map(|s| {
+                    s.split(',')
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
 
-        if let Some(paths_str) = paths_source
-            && !try_path_specified
-        {
-            final_paths = paths_str
-                .split(',')
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(expand_path)
-                .collect();
+        if !cfg_paths.is_empty() && !try_path_specified {
+            final_paths = cfg_paths.iter().map(|s| expand_path(s.trim())).collect();
         }
-        if let Some(editor) = config.editor {
+        // Environment wins over the file (documented precedence above).
+        if editor_cmd.is_none()
+            && let Some(editor) = config.editor
+        {
             editor_cmd = Some(editor);
         }
         if let Some(theme_name) = config.theme
@@ -161,7 +223,16 @@ pub fn load_configuration() -> AppConfig {
         }
         apply_date_prefix = config.apply_date_prefix;
         date_prefix_format = config.date_prefix_format;
-        name_separator = config.name_separator;
+        name_separator = config.name_separator.map(|s| {
+            // An empty separator or one containing a path separator would
+            // silently break date-prefix extraction (or nest folders);
+            // fall back to "-" instead.
+            if s.is_empty() || s.chars().any(|c| c == '/' || c == char::from(92u8)) {
+                "-".to_string()
+            } else {
+                s
+            }
+        });
         transparent_background = config.transparent_background;
         show_disk = config.show_disk;
         show_preview = config.show_preview;
@@ -173,6 +244,24 @@ pub fn load_configuration() -> AppConfig {
     if final_paths.is_empty() {
         final_paths.push(default_path);
     }
+
+    // Duplicate tries dirs (e.g. TRY_PATH repeating a config path) would
+    // spawn duplicate tabs; dedupe preserving order (case-insensitive on
+    // Windows, where NTFS is).
+    let mut seen_paths: Vec<String> = Vec::new();
+    final_paths.retain(|p| {
+        let normalized = p.to_string_lossy().replace(char::from(92u8), "/");
+        let mut key = normalized.trim_end_matches('/').to_string();
+        if cfg!(windows) {
+            key = key.to_lowercase();
+        }
+        if seen_paths.contains(&key) {
+            false
+        } else {
+            seen_paths.push(key);
+            true
+        }
+    });
 
     AppConfig {
         tries_dirs: final_paths,
@@ -195,45 +284,14 @@ pub fn load_configuration() -> AppConfig {
 /// Persist the current configuration to a TOML file at the given path.
 ///
 /// Creates parent directories if they do not exist.
-#[allow(clippy::too_many_arguments)] // mirrors the persisted Config fields one-to-one
-pub fn save_config(
-    path: &Path,
-    theme: &Theme,
-    tries_paths: &[PathBuf],
-    editor: &Option<String>,
-    apply_date_prefix: Option<bool>,
-    date_prefix_format: Option<String>,
-    name_separator: Option<String>,
-    transparent_background: Option<bool>,
-    show_disk: Option<bool>,
-    show_preview: Option<bool>,
-    show_legend: Option<bool>,
-    show_right_panel: Option<bool>,
-    right_panel_width: Option<u16>,
-) -> std::io::Result<()> {
-    let paths_string = tries_paths
-        .iter()
-        .map(|p| p.to_string_lossy().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    let config = Config {
-        tries_paths: Some(paths_string),
-        tries_path: tries_paths.first().map(|p| p.to_string_lossy().to_string()),
-        theme: Some(theme.name.clone()),
-        editor: editor.clone(),
-        apply_date_prefix,
-        date_prefix_format,
-        name_separator,
-        transparent_background,
-        show_disk,
-        show_preview,
-        show_legend,
-        show_right_panel,
-        right_panel_width,
-    };
-
-    let toml_string = toml::to_string(&config).map_err(std::io::Error::other)?;
+pub fn save_config(path: &Path, config: &Config) -> std::io::Result<()> {
+    let mut to_save = config.clone();
+    // Keep the legacy singular key in sync for older readers, and persist
+    // tries_paths as a TOML array so paths containing commas survive.
+    if let Some(paths) = &to_save.tries_paths {
+        to_save.tries_path = paths.first().cloned();
+    }
+    let toml_string = toml::to_string(&to_save).map_err(std::io::Error::other)?;
 
     if let Some(parent) = path.parent()
         && !parent.exists()

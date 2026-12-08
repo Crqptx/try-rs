@@ -1,17 +1,74 @@
 use std::path::PathBuf;
 
-use tempdir::TempDir;
 use try_rs::config::*;
 use try_rs::themes::Theme;
 
+/// Test scratch lives under `~/work/testing` (override: `TRY_RS_TEST_DIR`)
+/// so test artifacts never land in the real tries directory, and the
+/// maintained `tempfile` crate removes read-only git fixtures reliably.
+fn test_tempdir(prefix: &str) -> tempfile::TempDir {
+    let root = std::env::var_os("TRY_RS_TEST_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join("work").join("testing")))
+        .unwrap_or_else(std::env::temp_dir);
+    std::fs::create_dir_all(&root).expect("create test root");
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(root)
+        .expect("create test tempdir")
+}
+
+/// Adapter from the pre-refactor positional signature to `save_config(&Config)`.
+#[allow(clippy::too_many_arguments)]
+fn save_with(
+    path: &std::path::Path,
+    theme: &Theme,
+    tries_paths: &[PathBuf],
+    editor: &Option<String>,
+    apply_date_prefix: Option<bool>,
+    date_prefix_format: Option<String>,
+    name_separator: Option<String>,
+    transparent_background: Option<bool>,
+    show_disk: Option<bool>,
+    show_preview: Option<bool>,
+    show_legend: Option<bool>,
+    show_right_panel: Option<bool>,
+    right_panel_width: Option<u16>,
+) -> std::io::Result<()> {
+    save_config(
+        path,
+        &Config {
+            tries_paths: Some(
+                tries_paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .collect(),
+            ),
+            tries_path: tries_paths.first().map(|p| p.to_string_lossy().to_string()),
+            theme: Some(theme.name.clone()),
+            editor: editor.clone(),
+            apply_date_prefix,
+            date_prefix_format,
+            name_separator,
+            transparent_background,
+            show_disk,
+            show_preview,
+            show_legend,
+            show_right_panel,
+            right_panel_width,
+        },
+    )
+}
+
 #[test]
 fn save_and_reload_config() {
-    let tmp = TempDir::new("save-config-test").unwrap();
+    let tmp = test_tempdir("save-config-test");
     let config_path = tmp.path().join("config.toml");
     let theme = Theme::default();
     let tries_path = PathBuf::from("/tmp/tries");
 
-    save_config(
+    save_with(
         &config_path,
         &theme,
         &[tries_path],
@@ -45,11 +102,11 @@ fn save_and_reload_config() {
 
 #[test]
 fn save_config_creates_parent_dirs() {
-    let tmp = TempDir::new("save-nested").unwrap();
+    let tmp = test_tempdir("save-nested");
     let config_path = tmp.path().join("nested").join("dir").join("config.toml");
     let theme = Theme::default();
 
-    save_config(
+    save_with(
         &config_path,
         &theme,
         &[PathBuf::from("/tmp/t")],
@@ -71,11 +128,11 @@ fn save_config_creates_parent_dirs() {
 
 #[test]
 fn save_config_none_optionals() {
-    let tmp = TempDir::new("save-none").unwrap();
+    let tmp = test_tempdir("save-none");
     let config_path = tmp.path().join("config.toml");
     let theme = Theme::default();
 
-    save_config(
+    save_with(
         &config_path,
         &theme,
         &[PathBuf::from("/tmp/t")],
@@ -186,12 +243,12 @@ fn get_config_dir_with_env() {
 
 #[test]
 fn save_config_preserves_theme_name() {
-    let tmp = TempDir::new("theme-name").unwrap();
+    let tmp = test_tempdir("theme-name");
     let config_path = tmp.path().join("config.toml");
 
     let themes = Theme::all();
     for theme in &themes {
-        save_config(
+        save_with(
             &config_path,
             theme,
             &[PathBuf::from("/tmp/t")],
@@ -244,11 +301,11 @@ right_panel_width = 44
 
 #[test]
 fn config_save_and_load_roundtrip() {
-    let tmp = TempDir::new("config-roundtrip").unwrap();
+    let tmp = test_tempdir("config-roundtrip");
     let config_path = tmp.path().join("test.toml");
     let theme = Theme::default();
 
-    save_config(
+    save_with(
         &config_path,
         &theme,
         &[PathBuf::from("~/tries")],
@@ -367,11 +424,11 @@ fn config_with_empty_strings() {
 
 #[test]
 fn config_save_overwrites_existing() {
-    let tmp = TempDir::new("config-overwrite").unwrap();
+    let tmp = test_tempdir("config-overwrite");
     let config_path = tmp.path().join("config.toml");
 
     let theme1 = Theme::default();
-    save_config(
+    save_with(
         &config_path,
         &theme1,
         &[PathBuf::from("/path1")],
@@ -389,7 +446,7 @@ fn config_save_overwrites_existing() {
     .unwrap();
 
     let theme2 = Theme::tokyo_night();
-    save_config(
+    save_with(
         &config_path,
         &theme2,
         &[PathBuf::from("/path2")],
@@ -524,4 +581,45 @@ fn config_handles_very_long_values() {
     let loaded: Config = toml::from_str(&toml).unwrap();
 
     assert_eq!(loaded.tries_path, Some(long_path));
+}
+
+#[test]
+fn save_and_reload_paths_with_commas() {
+    // Regression: tries paths used to be persisted comma-joined into one
+    // string, so a path containing a comma reloaded as two paths.
+    let tmp = test_tempdir("save-commas");
+    let config_path = tmp.path().join("config.toml");
+    let theme = Theme::default();
+    save_with(
+        &config_path,
+        &theme,
+        &[PathBuf::from("/tmp/a, b"), PathBuf::from("/tmp/c")],
+        &None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let contents = std::fs::read_to_string(&config_path).unwrap();
+    let loaded: Config = toml::from_str(&contents).unwrap();
+    assert_eq!(
+        loaded.tries_paths,
+        Some(vec!["/tmp/a, b".to_string(), "/tmp/c".to_string()])
+    );
+    assert_eq!(loaded.tries_path.as_deref(), Some("/tmp/a, b"));
+}
+
+#[test]
+fn legacy_string_tries_paths_still_load() {
+    let loaded: Config = toml::from_str("tries_paths = \"/tmp/a, /tmp/b\"\n").unwrap();
+    assert_eq!(
+        loaded.tries_paths,
+        Some(vec!["/tmp/a".to_string(), "/tmp/b".to_string()])
+    );
 }

@@ -14,7 +14,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::SystemTime,
@@ -22,7 +22,7 @@ use std::{
 
 pub use crate::themes::Theme;
 use crate::{
-    config::{get_file_config_toml_name, save_config},
+    config::{Config, get_file_config_toml_name, save_config},
     utils::{self, SelectionResult},
 };
 
@@ -99,6 +99,8 @@ pub struct App {
 
     pub cached_free_space_mb: Option<u64>,
     pub folder_size_mb: Arc<AtomicU64>,
+    pub folder_size_cancel: Arc<AtomicBool>,
+    pub folder_sizes_cache: Vec<Option<u64>>,
 
     pub rename_input: String,
     pub move_folder_state: ListState,
@@ -137,6 +139,121 @@ impl App {
         false
     }
 
+    /// Scan one tries directory into entries + the current-folder name set.
+    ///
+    /// One `read_dir` per entry (names only) decides every marker flag —
+    /// `.git`/`.gitmodules`/`Cargo.toml`/… are matched by child name, with
+    /// `.git` file-vs-dir from the child's own file type — instead of eleven
+    /// `exists()` stats per entry. Symlink/junction entries count as dirs
+    /// when their target is one (immediate children only, so junction loops
+    /// cannot recurse). Shared by `App::new` and `load_entries` so the scan
+    /// logic (and the current-folder marker) cannot drift between them.
+    fn collect_entries(
+        path: &Path,
+        date_prefix_format: Option<&str>,
+        cwd_unresolved: &Path,
+        cwd_real: &Path,
+        base_real: &Path,
+    ) -> (Vec<TryEntry>, HashSet<String>) {
+        let mut entries = Vec::new();
+        let mut current_entries = HashSet::new();
+        let Ok(read_dir) = fs::read_dir(path) else {
+            return (entries, current_entries);
+        };
+        for entry in read_dir.flatten() {
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            let is_symlink = entry
+                .file_type()
+                .map(|kind| kind.is_symlink())
+                .unwrap_or(false);
+            let is_dir = metadata.is_dir() || (is_symlink && entry.path().is_dir());
+            if !is_dir {
+                continue;
+            }
+            let entry_path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+
+            let mut is_git = false;
+            let mut is_gitmodules = false;
+            let mut is_mise = false;
+            let mut is_cargo = false;
+            let mut is_maven = false;
+            let mut is_flutter = false;
+            let mut is_go = false;
+            let mut is_python = false;
+            let mut git_is_file = false;
+            if let Ok(children) = fs::read_dir(&entry_path) {
+                for child in children.flatten() {
+                    match child.file_name().to_string_lossy().as_ref() {
+                        ".git" => {
+                            is_git = true;
+                            git_is_file = child.file_type().map(|t| t.is_file()).unwrap_or(false);
+                        }
+                        ".gitmodules" => is_gitmodules = true,
+                        "mise.toml" => is_mise = true,
+                        "Cargo.toml" => is_cargo = true,
+                        "pom.xml" => is_maven = true,
+                        "pubspec.yaml" => is_flutter = true,
+                        "go.mod" => is_go = true,
+                        "pyproject.toml" | "requirements.txt" => is_python = true,
+                        _ => {}
+                    }
+                }
+            }
+            let is_worktree = git_is_file && utils::is_git_worktree(&entry_path);
+            let is_worktree_locked = is_worktree && utils::is_git_worktree_locked(&entry_path);
+
+            if Self::is_current_entry(
+                &entry_path,
+                &name,
+                is_symlink,
+                cwd_unresolved,
+                cwd_real,
+                base_real,
+            ) {
+                current_entries.insert(name.clone());
+            }
+
+            let (created, display_name) = if let Some((date_prefix, remainder)) =
+                utils::extract_prefix_date_with_format(&name, date_prefix_format)
+            {
+                (date_prefix, remainder)
+            } else {
+                (
+                    metadata.created().unwrap_or(SystemTime::UNIX_EPOCH),
+                    name.clone(),
+                )
+            };
+            let display_offset = name
+                .chars()
+                .count()
+                .saturating_sub(display_name.chars().count());
+            entries.push(TryEntry {
+                name,
+                display_name,
+                display_offset,
+                match_indices: Vec::new(),
+                modified: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                created,
+                score: 0,
+                is_git,
+                is_worktree,
+                is_worktree_locked,
+                is_gitmodules,
+                is_mise,
+                is_cargo,
+                is_maven,
+                is_flutter,
+                is_go,
+                is_python,
+            });
+        }
+        entries.sort_by_key(|e| Reverse(e.modified));
+        (entries, current_entries)
+    }
+
     /// Create a new `App` instance, scanning the given path for entries.
     #[allow(clippy::too_many_arguments)] // constructor mirrors the persisted settings + scan state
     pub fn new(
@@ -152,8 +269,6 @@ impl App {
         active_tab: usize,
         show_disk: bool,
     ) -> Self {
-        let mut entries = Vec::new();
-        let mut current_entries = HashSet::new();
         let cwd_unresolved = std::env::var_os("PWD")
             .map(PathBuf::from)
             .filter(|p| !p.as_os_str().is_empty())
@@ -165,84 +280,20 @@ impl App {
             .unwrap_or_else(|| cwd_unresolved.clone());
         let base_real = path.canonicalize().unwrap_or_else(|_| path.clone());
 
-        if let Ok(read_dir) = fs::read_dir(&path) {
-            for entry in read_dir.flatten() {
-                if let Ok(metadata) = entry.metadata()
-                    && metadata.is_dir()
-                {
-                    let entry_path = entry.path();
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    let git_path = entry_path.join(".git");
-                    let is_git = git_path.exists();
-                    let is_worktree = git_path.is_file();
-                    let is_worktree_locked = utils::is_git_worktree_locked(&entry_path);
-                    let is_gitmodules = entry_path.join(".gitmodules").exists();
-                    let is_mise = entry_path.join("mise.toml").exists();
-                    let is_cargo = entry_path.join("Cargo.toml").exists();
-                    let is_maven = entry_path.join("pom.xml").exists();
-                    let is_symlink = entry
-                        .file_type()
-                        .map(|kind| kind.is_symlink())
-                        .unwrap_or(false);
-                    let is_current = Self::is_current_entry(
-                        &entry_path,
-                        &name,
-                        is_symlink,
-                        &cwd_unresolved,
-                        &cwd_real,
-                        &base_real,
-                    );
-                    if is_current {
-                        current_entries.insert(name.clone());
-                    }
-
-                    let created;
-                    let display_name;
-                    if let Some((date_prefix, remainder)) =
-                        utils::extract_prefix_date_with_format(&name, date_prefix_format.as_deref())
-                    {
-                        created = date_prefix;
-                        display_name = remainder;
-                    } else {
-                        created = metadata.created().unwrap_or(SystemTime::UNIX_EPOCH);
-                        display_name = name.clone();
-                    }
-                    let display_offset = name
-                        .chars()
-                        .count()
-                        .saturating_sub(display_name.chars().count());
-                    let is_flutter = entry_path.join("pubspec.yaml").exists();
-                    let is_go = entry_path.join("go.mod").exists();
-                    let is_python = entry_path.join("pyproject.toml").exists()
-                        || entry_path.join("requirements.txt").exists();
-                    entries.push(TryEntry {
-                        name,
-                        display_name,
-                        display_offset,
-                        match_indices: Vec::new(),
-                        modified: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                        created,
-                        score: 0,
-                        is_git,
-                        is_worktree,
-                        is_worktree_locked,
-                        is_gitmodules,
-                        is_mise,
-                        is_cargo,
-                        is_maven,
-                        is_flutter,
-                        is_go,
-                        is_python,
-                    });
-                }
-            }
-        }
-        entries.sort_by_key(|e| Reverse(e.modified));
+        let (entries, current_entries) = Self::collect_entries(
+            &path,
+            date_prefix_format.as_deref(),
+            &cwd_unresolved,
+            &cwd_real,
+            &base_real,
+        );
 
         let themes = Theme::all();
 
         let mut theme_state = ListState::default();
         theme_state.select(Some(0));
+
+        let folder_sizes_cache = vec![None; tries_dirs.len()];
 
         let mut app = Self {
             query: query.unwrap_or_default(),
@@ -281,44 +332,71 @@ impl App {
                 None
             },
             folder_size_mb: Arc::new(AtomicU64::new(0)),
+            folder_size_cancel: Arc::new(AtomicBool::new(false)),
+            folder_sizes_cache,
             rename_input: String::new(),
             move_folder_state: ListState::default(),
             current_entries,
             matcher: SkimMatcherV2::default(),
         };
 
-        // Spawn background thread to calculate folder size (only if disk panel is visible)
-        if show_disk {
-            let folder_size_arc = Arc::clone(&app.folder_size_mb);
-            let path_clone = path.clone();
-            thread::spawn(move || {
-                let size = utils::get_folder_size_mb(&path_clone);
-                folder_size_arc.store(size, Ordering::Relaxed);
-            });
-        }
+        app.spawn_folder_size_calc();
 
         app.update_search();
         app
     }
 
+    /// (Re)start the background folder-size calculation for the active tab.
+    /// Cancels any previous walk, serves a cached size instantly, and bounds
+    /// concurrent walks to one however fast tabs are switched.
+    fn spawn_folder_size_calc(&mut self) {
+        if !self.show_disk {
+            return;
+        }
+        self.folder_size_cancel.store(true, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.folder_size_cancel = cancel.clone();
+        self.folder_size_mb = Arc::new(AtomicU64::new(0));
+        if let Some(Some(size)) = self.folder_sizes_cache.get(self.active_tab) {
+            self.folder_size_mb.store(*size, Ordering::Relaxed);
+            return;
+        }
+        let folder_size_arc = Arc::clone(&self.folder_size_mb);
+        let path_clone = self.base_path.clone();
+        thread::spawn(move || {
+            let size = utils::get_folder_size_mb_cancellable(&path_clone, &cancel);
+            if !cancel.load(Ordering::Relaxed) {
+                folder_size_arc.store(size, Ordering::Relaxed);
+            }
+        });
+    }
+
+    /// Drop the active tab's cached size and recompute it in the background.
+    fn invalidate_folder_size(&mut self) {
+        if let Some(slot) = self.folder_sizes_cache.get_mut(self.active_tab) {
+            *slot = None;
+        }
+        self.spawn_folder_size_calc();
+    }
+
     /// Switch to a different tries directory tab.
     pub fn switch_tab(&mut self, new_tab: usize) {
-        if new_tab >= self.tries_dirs.len() {
-            return;
+        // Cache the finished size for the tab we are leaving (0 means still
+        // computing/empty — recompute on revisit). The helper below cancels
+        // the outgoing walk when it spawns the next one.
+        let finished = self.folder_size_mb.load(Ordering::Relaxed);
+        if finished > 0
+            && let Some(slot) = self.folder_sizes_cache.get_mut(self.active_tab)
+        {
+            *slot = Some(finished);
         }
         self.active_tab = new_tab;
         self.base_path = self.tries_dirs[new_tab].clone();
-        self.folder_size_mb = Arc::new(AtomicU64::new(0));
 
         if self.show_disk {
             self.cached_free_space_mb = utils::get_free_disk_space_mb(&self.base_path);
-            let path_clone = self.base_path.clone();
-            let folder_size_arc = Arc::clone(&self.folder_size_mb);
-            thread::spawn(move || {
-                let size = utils::get_folder_size_mb(&path_clone);
-                folder_size_arc.store(size, Ordering::Relaxed);
-            });
         }
+        self.spawn_folder_size_calc();
 
         self.query.clear();
         self.load_entries();
@@ -327,72 +405,35 @@ impl App {
 
     /// (Re)load directory entries from `base_path` into `all_entries`.
     fn load_entries(&mut self) {
-        self.all_entries.clear();
-
-        if let Ok(read_dir) = fs::read_dir(&self.base_path) {
-            for entry in read_dir.flatten() {
-                if let Ok(metadata) = entry.metadata()
-                    && metadata.is_dir()
-                {
-                    let entry_path = entry.path();
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    let git_path = entry_path.join(".git");
-                    let is_git = git_path.exists();
-                    let is_worktree = git_path.is_file();
-                    let is_worktree_locked = utils::is_git_worktree_locked(&entry_path);
-                    let is_gitmodules = entry_path.join(".gitmodules").exists();
-                    let is_mise = entry_path.join("mise.toml").exists();
-                    let is_cargo = entry_path.join("Cargo.toml").exists();
-                    let is_maven = entry_path.join("pom.xml").exists();
-
-                    let created;
-                    let display_name;
-                    if let Some((date_prefix, remainder)) = utils::extract_prefix_date_with_format(
-                        &name,
-                        self.date_prefix_format.as_deref(),
-                    ) {
-                        created = date_prefix;
-                        display_name = remainder;
-                    } else {
-                        created = metadata.created().unwrap_or(SystemTime::UNIX_EPOCH);
-                        display_name = name.clone();
-                    }
-                    let display_offset = name
-                        .chars()
-                        .count()
-                        .saturating_sub(display_name.chars().count());
-                    let is_flutter = entry_path.join("pubspec.yaml").exists();
-                    let is_go = entry_path.join("go.mod").exists();
-                    let is_python = entry_path.join("pyproject.toml").exists()
-                        || entry_path.join("requirements.txt").exists();
-                    self.all_entries.push(TryEntry {
-                        name,
-                        display_name,
-                        display_offset,
-                        match_indices: Vec::new(),
-                        modified: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                        created,
-                        score: 0,
-                        is_git,
-                        is_worktree,
-                        is_worktree_locked,
-                        is_gitmodules,
-                        is_mise,
-                        is_cargo,
-                        is_maven,
-                        is_flutter,
-                        is_go,
-                        is_python,
-                    });
-                }
-            }
-        }
-        self.all_entries.sort_by_key(|e| Reverse(e.modified));
+        let cwd_unresolved = std::env::var_os("PWD")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let cwd_real = std::env::current_dir()
+            .ok()
+            .and_then(|cwd| cwd.canonicalize().ok())
+            .unwrap_or_else(|| cwd_unresolved.clone());
+        let base_real = self
+            .base_path
+            .canonicalize()
+            .unwrap_or_else(|_| self.base_path.clone());
+        let (entries, current_entries) = Self::collect_entries(
+            &self.base_path,
+            self.date_prefix_format.as_deref(),
+            &cwd_unresolved,
+            &cwd_real,
+            &base_real,
+        );
+        self.all_entries = entries;
+        self.current_entries = current_entries;
     }
 
     /// Check whether any entry exactly matches the current query.
     pub fn has_exact_match(&self) -> bool {
-        self.all_entries.iter().any(|e| e.name == self.query)
+        self.all_entries
+            .iter()
+            .any(|e| e.name == self.query || e.display_name == self.query)
     }
 
     /// Re-filter entries based on the current query and update match indices.
@@ -437,6 +478,17 @@ impl App {
         {
             let path_to_remove = self.base_path.join(&entry_name);
 
+            // Deleting the directory we are standing in would fail mid-flight
+            // (and strand the shell), so refuse it up front.
+            if let Ok(cwd) = std::env::current_dir()
+                && let Ok(cwd_real) = cwd.canonicalize()
+                && let Ok(target_real) = path_to_remove.canonicalize()
+                && cwd_real.starts_with(&target_real)
+            {
+                self.status_message = Some("Cannot delete the current directory".to_string());
+                return;
+            }
+
             // Only use git worktree remove if it's actually a worktree (not main working tree)
             if utils::is_git_worktree(&path_to_remove) {
                 match utils::remove_git_worktree(&path_to_remove) {
@@ -444,6 +496,7 @@ impl App {
                         if output.status.success() {
                             self.all_entries.retain(|e| e.name != entry_name);
                             self.update_search();
+                            self.invalidate_folder_size();
                             self.status_message =
                                 Some(format!("Worktree removed: {path_to_remove:?}"));
                         } else {
@@ -451,8 +504,9 @@ impl App {
                                 "Error deleting: {}",
                                 String::from_utf8_lossy(&output.stderr)
                                     .lines()
-                                    .take(1)
-                                    .collect::<String>()
+                                    .take(3)
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
                             ));
                         }
                     }
@@ -466,6 +520,7 @@ impl App {
                     Ok(_) => {
                         self.all_entries.retain(|e| e.name != entry_name);
                         self.update_search();
+                        self.invalidate_folder_size();
                         self.status_message =
                             Some(format!("Deleted: {}", path_to_remove.display()));
                     }
@@ -487,6 +542,19 @@ impl App {
             return;
         }
 
+        // A rename target is a single folder name, never a path: separators
+        // or dot segments would escape (or nest inside) the tries dir.
+        if new_name.contains('/')
+            || new_name.contains(char::from(92u8))
+            || new_name == "."
+            || new_name == ".."
+        {
+            self.status_message =
+                Some("Rename cancelled: name must not contain path separators".to_string());
+            self.mode = AppMode::Normal;
+            return;
+        }
+
         let Some(entry) = self.filtered_entries.get(self.selected_index) else {
             self.mode = AppMode::Normal;
             return;
@@ -500,40 +568,40 @@ impl App {
         let old_path = self.base_path.join(&old_name);
         let new_path = self.base_path.join(&new_name);
 
-        if new_path.exists() {
+        // Windows filesystems are case-insensitive: a case-only rename
+        // (MyProj -> myproj) reports the target as existing even though it
+        // is the same folder. Route those through a temp name.
+        let case_only_rename = new_path.exists()
+            && old_path
+                .canonicalize()
+                .map(|c| new_path.canonicalize().map(|n| n == c).unwrap_or(false))
+                .unwrap_or(false);
+        if new_path.exists() && !case_only_rename {
             self.status_message = Some(format!("Error: '{}' already exists", new_name));
             self.mode = AppMode::Normal;
             return;
         }
 
-        if let Err(e) = utils::move_workspace(&old_path, &new_path) {
+        let move_result = if case_only_rename {
+            let tmp_path = self
+                .base_path
+                .join(format!(".try-rs-rename-tmp-{}", std::process::id()));
+            utils::move_workspace(&old_path, &tmp_path)
+                .and_then(|()| utils::move_workspace(&tmp_path, &new_path))
+        } else {
+            utils::move_workspace(&old_path, &new_path)
+        };
+        if let Err(e) = move_result {
             self.status_message = Some(format!("Error renaming: {}", e));
             self.mode = AppMode::Normal;
             return;
         }
 
-        for e in &mut self.all_entries {
-            if e.name != old_name {
-                continue;
-            }
-            e.name = new_name.clone();
-            let display_name = if let Some((_date, remainder)) =
-                utils::extract_prefix_date_with_format(
-                    &new_name,
-                    self.date_prefix_format.as_deref(),
-                ) {
-                remainder
-            } else {
-                new_name.clone()
-            };
-            e.display_offset = new_name
-                .chars()
-                .count()
-                .saturating_sub(display_name.chars().count());
-            e.display_name = display_name;
-            break;
-        }
+        // Reload so display names, created dates, and the current-folder
+        // marker all reflect the new name.
+        self.load_entries();
         self.update_search();
+        self.invalidate_folder_size();
         self.status_message = Some(format!("Renamed '{}' → '{}'", old_name, new_name));
         self.mode = AppMode::Normal;
     }
@@ -1016,8 +1084,25 @@ pub fn run_app(
 
             let now = SystemTime::now();
 
-            let mut items: Vec<ListItem> = app
-                .filtered_entries
+            // Only build ListItems for the visible window. The list renders
+            // from a fresh ListState each frame, so ratatui's scroll offset
+            // is `selected - height + 1` once past the first screenful;
+            // mirror that here so behaviour is unchanged.
+            let visible_height = left_chunks[1].height.saturating_sub(2) as usize;
+            let total_rows = app.filtered_entries.len() + usize::from(app.show_new_option);
+            let window_start = if visible_height == 0 || total_rows <= visible_height {
+                0
+            } else {
+                app.selected_index
+                    .saturating_sub(visible_height - 1)
+                    .min(total_rows - visible_height)
+            };
+            let window_end = (window_start + visible_height).min(total_rows);
+            let entry_slice_start = window_start.min(app.filtered_entries.len());
+            let entry_slice_end = window_end.min(app.filtered_entries.len());
+            let list_width = left_chunks[1].width.saturating_sub(7) as usize;
+
+            let mut items: Vec<ListItem> = app.filtered_entries[entry_slice_start..entry_slice_end]
                 .iter()
                 .map(|entry| {
                     let elapsed = now
@@ -1029,7 +1114,7 @@ pub fn run_app(
                     let minutes = (secs % 3600) / 60;
                     let date_str = format!("({:02}d {:02}h {:02}m)", days, hours, minutes);
 
-                    let width = left_chunks[1].width.saturating_sub(7) as usize;
+                    let width = list_width;
 
                     let date_width = date_str.chars().count();
 
@@ -1129,8 +1214,8 @@ pub fn run_app(
                 })
                 .collect();
 
-            // Append "new" option when no exact match
-            if app.show_new_option {
+            // Append "new" option when no exact match and it is in the window
+            if app.show_new_option && window_end > app.filtered_entries.len() {
                 let new_item = ListItem::new(Line::from(vec![
                     Span::styled("  ", Style::default().fg(app.theme.search_title)),
                     Span::styled(
@@ -1162,7 +1247,7 @@ pub fn run_app(
                 .highlight_symbol("→ ");
 
             let mut state = ListState::default();
-            state.select(Some(app.selected_index));
+            state.select(Some(app.selected_index.saturating_sub(window_start)));
             f.render_stateful_widget(list, left_chunks[1], &mut state);
 
             if show_right_panel {
@@ -1764,21 +1849,30 @@ pub fn run_app(
                                 app.theme = theme.clone();
 
                                 if let Some(ref path) = app.config_path {
-                                    if let Err(e) = save_config(
-                                        path,
-                                        &app.theme,
-                                        &app.tries_dirs,
-                                        &app.editor_cmd,
-                                        app.apply_date_prefix,
-                                        app.date_prefix_format.clone(),
-                                        app.name_separator.clone(),
-                                        Some(app.transparent_background),
-                                        Some(app.show_disk),
-                                        Some(app.show_preview),
-                                        Some(app.show_legend),
-                                        Some(app.right_panel_visible),
-                                        Some(app.right_panel_width),
-                                    ) {
+                                    let cfg = Config {
+                                        tries_paths: Some(
+                                            app.tries_dirs
+                                                .iter()
+                                                .map(|p| p.to_string_lossy().to_string())
+                                                .collect(),
+                                        ),
+                                        tries_path: app
+                                            .tries_dirs
+                                            .first()
+                                            .map(|p| p.to_string_lossy().to_string()),
+                                        theme: Some(app.theme.name.clone()),
+                                        editor: app.editor_cmd.clone(),
+                                        apply_date_prefix: app.apply_date_prefix,
+                                        date_prefix_format: app.date_prefix_format.clone(),
+                                        name_separator: app.name_separator.clone(),
+                                        transparent_background: Some(app.transparent_background),
+                                        show_disk: Some(app.show_disk),
+                                        show_preview: Some(app.show_preview),
+                                        show_legend: Some(app.show_legend),
+                                        show_right_panel: Some(app.right_panel_visible),
+                                        right_panel_width: Some(app.right_panel_width),
+                                    };
+                                    if let Err(e) = save_config(path, &cfg) {
                                         app.status_message = Some(format!("Error saving: {}", e));
                                     } else {
                                         app.status_message = Some("Theme saved.".to_string());
@@ -1843,33 +1937,37 @@ pub fn run_app(
                         if let Some(i) = app.config_location_state.selected() {
                             let config_name = get_file_config_toml_name();
                             let path = if i == 0 {
-                                dirs::config_dir()
-                                    .unwrap_or_else(|| {
-                                        dirs::home_dir().expect("Folder not found").join(".config")
-                                    })
-                                    .join("try-rs")
-                                    .join(&config_name)
+                                crate::config::get_config_dir().join(&config_name)
                             } else {
                                 dirs::home_dir()
-                                    .expect("Folder not found")
+                                    .unwrap_or_else(|| PathBuf::from("."))
                                     .join(&config_name)
                             };
 
-                            if let Err(e) = save_config(
-                                &path,
-                                &app.theme,
-                                &app.tries_dirs,
-                                &app.editor_cmd,
-                                app.apply_date_prefix,
-                                app.date_prefix_format.clone(),
-                                app.name_separator.clone(),
-                                Some(app.transparent_background),
-                                Some(app.show_disk),
-                                Some(app.show_preview),
-                                Some(app.show_legend),
-                                Some(app.right_panel_visible),
-                                Some(app.right_panel_width),
-                            ) {
+                            let cfg = Config {
+                                tries_paths: Some(
+                                    app.tries_dirs
+                                        .iter()
+                                        .map(|p| p.to_string_lossy().to_string())
+                                        .collect(),
+                                ),
+                                tries_path: app
+                                    .tries_dirs
+                                    .first()
+                                    .map(|p| p.to_string_lossy().to_string()),
+                                theme: Some(app.theme.name.clone()),
+                                editor: app.editor_cmd.clone(),
+                                apply_date_prefix: app.apply_date_prefix,
+                                date_prefix_format: app.date_prefix_format.clone(),
+                                name_separator: app.name_separator.clone(),
+                                transparent_background: Some(app.transparent_background),
+                                show_disk: Some(app.show_disk),
+                                show_preview: Some(app.show_preview),
+                                show_legend: Some(app.show_legend),
+                                show_right_panel: Some(app.right_panel_visible),
+                                right_panel_width: Some(app.right_panel_width),
+                            };
+                            if let Err(e) = save_config(&path, &cfg) {
                                 app.status_message = Some(format!("Error saving config: {}", e));
                             } else {
                                 app.config_path = Some(path);
@@ -1917,7 +2015,12 @@ pub fn run_app(
                             let name = selected_entry.name.clone();
                             let src = app.base_path.join(&name);
                             let dst = app.tries_dirs[target_idx].join(&name);
-                            if src.exists() && dst.exists() {
+                            if !src.exists() {
+                                app.status_message = Some(format!(
+                                    "Error: source folder '{}' no longer exists",
+                                    name
+                                ));
+                            } else if dst.exists() {
                                 app.status_message =
                                     Some(format!("Folder '{}' already exists in target", name));
                             } else if let Err(e) = utils::move_workspace(&src, &dst) {
@@ -1925,6 +2028,7 @@ pub fn run_app(
                             } else {
                                 app.all_entries.retain(|e| e.name != name);
                                 app.update_search();
+                                app.invalidate_folder_size();
                                 app.status_message = Some(format!(
                                     "Moved '{}' to {}",
                                     name,
@@ -1946,12 +2050,25 @@ pub fn run_app(
 #[cfg(test)]
 mod tests {
     use super::App;
+
+    /// Test scratch under `~/work/testing` (override: `TRY_RS_TEST_DIR`).
+    fn test_tempdir(prefix: &str) -> tempfile::TempDir {
+        let root = std::env::var_os("TRY_RS_TEST_DIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| dirs::home_dir().map(|h| h.join("work").join("testing")))
+            .unwrap_or_else(std::env::temp_dir);
+        std::fs::create_dir_all(&root).expect("create test root");
+        tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir_in(root)
+            .expect("create test tempdir")
+    }
     use std::{fs, path::PathBuf};
-    use tempdir::TempDir;
 
     #[test]
     fn current_entry_detects_nested_path() {
-        let temp = TempDir::new("current-entry-nested").unwrap();
+        let temp = test_tempdir("current-entry-nested");
         let base_path = temp.path().to_path_buf();
         let entry_name = "2025-11-20-gamma";
         let entry_path = base_path.join(entry_name);
@@ -1971,7 +2088,7 @@ mod tests {
 
     #[test]
     fn current_entry_detects_nested_path_with_stale_pwd() {
-        let temp = TempDir::new("current-entry-script").unwrap();
+        let temp = test_tempdir("current-entry-script");
         let base_path = temp.path().to_path_buf();
         let entry_name = "2025-11-20-gamma";
         let entry_path = base_path.join(entry_name);

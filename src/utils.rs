@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use chrono::{Local, NaiveDate, NaiveDateTime};
@@ -51,13 +52,27 @@ pub fn is_git_worktree_locked(path: &Path) -> bool {
 /// A worktree has a .git file (not directory) that points to the main repo
 pub fn is_git_worktree(path: &Path) -> bool {
     let dot_git = path.join(".git");
-    // If .git is a file (not a directory), it's a worktree
+    // A .git file only marks a worktree when it parses to an existing gitdir;
+    // a stray/bogus .git file is a plain folder (and fs::rename can move it).
     dot_git.is_file()
+        && parse_dot_git(&dot_git)
+            .map(|target| target.exists())
+            .unwrap_or(false)
 }
 
 /// Parse a `.git` file (worktree pointer) and return the path it points to.
 fn parse_dot_git(dot_git: &Path) -> std::io::Result<PathBuf> {
-    Ok(first_line(&std::fs::read(dot_git)?).into())
+    let target = PathBuf::from(first_line(&std::fs::read(dot_git)?));
+    if target.is_absolute() {
+        Ok(target)
+    } else {
+        // Git writes absolute paths, but resolve relative ones against the
+        // worktree (the .git file's directory), not the process CWD.
+        Ok(dot_git
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(target))
+    }
 }
 
 /// Extract the first path component from a `.git` worktree pointer file.
@@ -73,7 +88,7 @@ pub fn first_line(bytes: &[u8]) -> OsString {
             .copied()
             .skip_while(|&b| b != b' ')
             .skip(1)
-            .take_while(|&b| b != b'\n')
+            .take_while(|&b| b != b'\n' && b != b'\r')
             .collect::<Vec<_>>(),
     )
 }
@@ -85,7 +100,7 @@ pub fn first_line(bytes: &[u8]) -> OsString {
         .copied()
         .skip_while(|&b| b != b' ')
         .skip(1)
-        .take_while(|&b| b != b'\n')
+        .take_while(|&b| b != b'\n' && b != b'\r')
         .collect();
     OsString::from(String::from_utf8_lossy(&vec).to_string())
 }
@@ -116,10 +131,27 @@ fn worktree_command(path: &Path) -> std::io::Result<Command> {
 /// Remove a Git worktree without locking its directory on Windows.
 pub fn remove_git_worktree(path_to_remove: &Path) -> std::io::Result<std::process::Output> {
     let source = path_to_remove.canonicalize()?;
-    worktree_command(&source)?
-        .args(["worktree", "remove"])
-        .arg(source)
-        .output()
+    // Dirty and locked worktrees need escalating force (git suggests
+    // `remove -f -f` for locked+dirty); try plain first so the common
+    // case never forces anything.
+    let mut last = None;
+    let attempts: &[&[&str]] = &[&[], &["--force"], &["--force", "--force"]];
+    for force in attempts {
+        let output = worktree_command(&source)?
+            .arg("worktree")
+            .arg("remove")
+            .args(force.iter().copied())
+            .arg(&source)
+            .output()?;
+        if output.status.success() {
+            return Ok(output);
+        }
+        last = Some(output);
+    }
+    match last {
+        Some(output) => Ok(output),
+        None => Err(std::io::Error::other("worktree remove made no attempt")),
+    }
 }
 
 /// Expand a path string, resolving a leading `~/` to the user's home directory.
@@ -137,11 +169,12 @@ pub fn expand_path(path_str: &str) -> PathBuf {
 /// Returns `true` if the string starts with `http://`, `https://`, `git@`,
 /// `ssh://`, or ends with `.git`.
 pub fn is_git_url(s: &str) -> bool {
-    s.starts_with("http://")
-        || s.starts_with("https://")
-        || s.starts_with("git@")
-        || s.starts_with("ssh://")
-        || s.ends_with(".git")
+    let lower = s.to_ascii_lowercase();
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("git@")
+        || lower.starts_with("ssh://")
+        || lower.ends_with(".git")
 }
 
 /// Extract the repository name from a git URL.
@@ -150,8 +183,17 @@ pub fn is_git_url(s: &str) -> bool {
 /// path/colon-delimited component. Falls back to `"cloned-repo"` if
 /// the URL is empty or has no identifiable name.
 pub fn extract_repo_name(url: &str) -> String {
-    let clean_url = url.trim_end_matches('/').trim_end_matches(".git");
-    if let Some(last_part) = clean_url.rsplit(['/', '\\', ':']).next()
+    let no_query = url.split(['?', '#']).next().unwrap_or(url);
+    let trimmed = no_query.trim_end_matches('/');
+    let without_git =
+        if trimmed.len() >= 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".git") {
+            &trimmed[..trimmed.len() - 4]
+        } else {
+            trimmed
+        };
+    if let Some(last_part) = without_git
+        .rsplit(|c: char| c == '/' || c == char::from(92u8) || c == ':')
+        .next()
         && !last_part.is_empty()
     {
         return last_part.to_string();
@@ -164,16 +206,22 @@ pub fn extract_repo_name(url: &str) -> String {
 /// Accepts URLs such as `https://github.com/owner/repo/pull/123` (including
 /// trailing path segments, query strings, and an optional `.git` suffix).
 pub fn parse_github_pull_request_url(url: &str) -> Option<(String, u64)> {
-    let rest = url
-        .strip_prefix("https://github.com/")
-        .or_else(|| url.strip_prefix("http://github.com/"))
-        .or_else(|| url.strip_prefix("https://www.github.com/"))
-        .or_else(|| url.strip_prefix("http://www.github.com/"))?;
+    let lower = url.to_ascii_lowercase();
+    let prefix_len = [
+        "https://github.com/",
+        "http://github.com/",
+        "https://www.github.com/",
+        "http://www.github.com/",
+    ]
+    .iter()
+    .find(|p| lower.starts_with(**p))
+    .map(|p| p.len())?;
+    let rest = &url[prefix_len..];
     let path = rest.split(['?', '#']).next()?;
     let mut parts = path.trim_end_matches('/').split('/');
     let owner = parts.next()?;
     let repo = parts.next()?.trim_end_matches(".git");
-    if parts.next()? != "pull" {
+    if !parts.next()?.eq_ignore_ascii_case("pull") {
         return None;
     }
     let number = parts.next()?.parse::<u64>().ok()?;
@@ -207,7 +255,42 @@ pub fn get_free_disk_space_mb(path: &Path) -> Option<u64> {
     None
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn get_free_disk_space_mb(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(
+            lp_directory_name: *const u16,
+            lp_free_bytes_available_to_caller: *mut u64,
+            lp_total_number_of_bytes: *mut u64,
+            lp_total_number_of_free_bytes: *mut u64,
+        ) -> i32;
+    }
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut available: u64 = 0;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 {
+        Some(available / (1024 * 1024))
+    } else {
+        None
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn get_free_disk_space_mb(_path: &Path) -> Option<u64> {
     None
 }
@@ -263,7 +346,14 @@ pub fn generate_prefix_date(format: Option<&str>) -> String {
     let now = Local::now();
     let fmt = format.unwrap_or(DATE_PREFIX_FORMAT);
     let mut out = String::new();
-    if write!(out, "{}", now.format(fmt)).is_ok() && !out.is_empty() {
+    // A format can write successfully yet produce text that is not a complete
+    // date (e.g. "%Y" or "%s"): folders created with it would never be
+    // recognised as dated again. Only keep formats that round-trip.
+    if write!(out, "{}", now.format(fmt)).is_ok()
+        && !out.is_empty()
+        && extract_prefix_date_with_fmt(&format!("{out}-probe"), fmt)
+            .is_some_and(|(_, rest)| rest == "probe")
+    {
         return out;
     }
     now.format(DATE_PREFIX_FORMAT).to_string()
@@ -290,16 +380,26 @@ pub fn prefix_with_date(name: &str, format: Option<&str>, separator: &str) -> St
 ///
 /// Walks all nested directories and sums the sizes of regular files.
 /// Symlinks (both file and directory) are intentionally skipped.
+#[allow(dead_code)] // public API exercised by tests; the TUI uses the cancellable walk
 pub fn get_folder_size_mb(path: &Path) -> u64 {
-    fn dir_size(path: &Path) -> u64 {
+    get_folder_size_mb_cancellable(path, &AtomicBool::new(false))
+}
+
+/// Same walk, but honours a cancellation token checked per directory, so a
+/// superseded background calculation stops promptly instead of walking the
+/// whole tree to nobody. Returns 0 when cancelled.
+pub fn get_folder_size_mb_cancellable(path: &Path, cancel: &AtomicBool) -> u64 {
+    fn dir_size(path: &Path, cancel: &AtomicBool) -> u64 {
         let mut stack = vec![path.to_path_buf()];
         let mut size = 0u64;
         while let Some(dir) = stack.pop() {
+            if cancel.load(Ordering::Relaxed) {
+                return 0;
+            }
             let Ok(entries) = fs::read_dir(&dir) else {
                 continue;
             };
             for entry in entries.flatten() {
-                // Use symlink_metadata to avoid following symlinks
                 let Ok(meta) = entry.metadata() else {
                     continue;
                 };
@@ -308,12 +408,11 @@ pub fn get_folder_size_mb(path: &Path) -> u64 {
                 } else if meta.is_file() {
                     size += meta.len();
                 }
-                // Symlinks and other special files are intentionally skipped
             }
         }
         size
     }
-    dir_size(path) / (1024 * 1024)
+    dir_size(path, cancel) / (1024 * 1024)
 }
 
 /// Find folders inside `path` whose name (possibly date-prefixed) matches `name`.
@@ -340,9 +439,14 @@ pub fn matching_folders_with_format(
     let mut result = vec![];
     if let Ok(read_dir) = fs::read_dir(path) {
         for entry in read_dir.flatten() {
-            if let Ok(metadata) = entry.metadata()
-                && metadata.is_dir()
-            {
+            // DirEntry::metadata does not traverse the final link, so a
+            // symlink/junction to a directory reports is_dir=false; follow
+            // the link explicitly for those (immediate children only, so
+            // junction loops cannot recurse here).
+            let is_dir = entry.metadata().map(|m| m.is_dir()).unwrap_or(false)
+                || (entry.file_type().map(|t| t.is_symlink()).unwrap_or(false)
+                    && entry.path().is_dir());
+            if is_dir {
                 let filename = entry.file_name().to_string_lossy().to_string();
                 if filename == name {
                     result.push((path.clone(), filename));
@@ -355,6 +459,7 @@ pub fn matching_folders_with_format(
             }
         }
     }
+    result.sort();
     result
 }
 
@@ -392,6 +497,48 @@ pub fn move_workspace(source: &Path, destination: &Path) -> std::io::Result<()> 
         }
         Ok(())
     } else {
-        fs::rename(source, destination)
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        match fs::rename(source, destination) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+                copy_dir_all(source, destination)?;
+                fs::remove_dir_all(source)
+            }
+            Err(e) => Err(e),
+        }
     }
+}
+
+/// Recursive copy used only for cross-volume moves (fs::rename cannot span
+/// volumes). Symlinks to files copy their target's content; symlinks to
+/// directories are skipped so junction loops cannot recurse forever.
+fn copy_dir_all(source: &Path, destination: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let dest = destination.join(entry.file_name());
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            let target = fs::read_link(entry.path())?;
+            let resolved = if target.is_absolute() {
+                target
+            } else {
+                entry
+                    .path()
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join(target)
+            };
+            if resolved.is_file() {
+                fs::copy(&resolved, &dest)?;
+            }
+        } else if file_type.is_dir() {
+            copy_dir_all(&entry.path(), &dest)?;
+        } else {
+            fs::copy(entry.path(), &dest)?;
+        }
+    }
+    Ok(())
 }

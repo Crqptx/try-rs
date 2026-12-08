@@ -1,8 +1,23 @@
 use std::path::{Path, PathBuf};
 
 use chrono::Local;
-use tempdir::TempDir;
 use try_rs::utils::*;
+
+/// Test scratch lives under `~/work/testing` (override: `TRY_RS_TEST_DIR`)
+/// so test artifacts never land in the real tries directory, and the
+/// maintained `tempfile` crate removes read-only git fixtures reliably.
+fn test_tempdir(prefix: &str) -> tempfile::TempDir {
+    let root = std::env::var_os("TRY_RS_TEST_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join("work").join("testing")))
+        .unwrap_or_else(std::env::temp_dir);
+    std::fs::create_dir_all(&root).expect("create test root");
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(root)
+        .expect("create test tempdir")
+}
 
 #[test]
 fn is_git_url_valid_urls() {
@@ -174,7 +189,7 @@ fn expand_path_just_tilde() {
 
 #[test]
 fn matching_folders_exact_and_dated() {
-    let tmp = TempDir::new("match-test").unwrap();
+    let tmp = test_tempdir("match-test");
     let base = tmp.path();
     std::fs::create_dir(base.join("foo")).unwrap();
     std::fs::create_dir(base.join("2024-01-15 foo")).unwrap();
@@ -188,14 +203,14 @@ fn matching_folders_exact_and_dated() {
 
 #[test]
 fn matching_folders_empty_dir() {
-    let tmp = TempDir::new("match-empty").unwrap();
+    let tmp = test_tempdir("match-empty");
     let matches = matching_folders("anything", &tmp.path().to_path_buf());
     assert!(matches.is_empty());
 }
 
 #[test]
 fn matching_folders_no_match() {
-    let tmp = TempDir::new("match-none").unwrap();
+    let tmp = test_tempdir("match-none");
     std::fs::create_dir(tmp.path().join("alpha")).unwrap();
     std::fs::create_dir(tmp.path().join("beta")).unwrap();
     let matches = matching_folders("gamma", &tmp.path().to_path_buf());
@@ -204,7 +219,7 @@ fn matching_folders_no_match() {
 
 #[test]
 fn matching_folders_ignores_files() {
-    let tmp = TempDir::new("match-files").unwrap();
+    let tmp = test_tempdir("match-files");
     std::fs::write(tmp.path().join("foo"), "not a dir").unwrap();
     let matches = matching_folders("foo", &tmp.path().to_path_buf());
     assert!(matches.is_empty());
@@ -212,7 +227,7 @@ fn matching_folders_ignores_files() {
 
 #[test]
 fn matching_folders_multiple_dated() {
-    let tmp = TempDir::new("match-multi-date").unwrap();
+    let tmp = test_tempdir("match-multi-date");
     std::fs::create_dir(tmp.path().join("2024-01-01 proj")).unwrap();
     std::fs::create_dir(tmp.path().join("2024-06-15 proj")).unwrap();
     std::fs::create_dir(tmp.path().join("other")).unwrap();
@@ -229,7 +244,7 @@ fn matching_folders_nonexistent_path() {
 
 #[test]
 fn get_folder_size_mb_empty() {
-    let tmp = TempDir::new("size-test").unwrap();
+    let tmp = test_tempdir("size-test");
     assert_eq!(get_folder_size_mb(tmp.path()), 0);
 }
 
@@ -240,27 +255,27 @@ fn get_folder_size_mb_nonexistent() {
 
 #[test]
 fn get_folder_size_mb_with_files() {
-    let tmp = TempDir::new("size-with-files").unwrap();
+    let tmp = test_tempdir("size-with-files");
     std::fs::write(tmp.path().join("small.txt"), "hello").unwrap();
     assert_eq!(get_folder_size_mb(tmp.path()), 0);
 }
 
 #[test]
 fn is_git_worktree_not_worktree() {
-    let tmp = TempDir::new("worktree-test").unwrap();
+    let tmp = test_tempdir("worktree-test");
     assert!(!is_git_worktree(tmp.path()));
 }
 
 #[test]
 fn is_git_worktree_with_git_dir() {
-    let tmp = TempDir::new("worktree-dir").unwrap();
+    let tmp = test_tempdir("worktree-dir");
     std::fs::create_dir(tmp.path().join(".git")).unwrap();
     assert!(!is_git_worktree(tmp.path()));
 }
 
 #[test]
 fn is_git_worktree_locked_no_git() {
-    let tmp = TempDir::new("lock-test").unwrap();
+    let tmp = test_tempdir("lock-test");
     assert!(!is_git_worktree_locked(tmp.path()));
 }
 
@@ -295,7 +310,7 @@ fn get_free_disk_space_mb_returns_none_for_invalid() {
 
 #[test]
 fn is_inside_git_repo_inside_repo() {
-    let tmp = TempDir::new("git-repo").unwrap();
+    let tmp = test_tempdir("git-repo");
 
     // Initialize a git repo
     let _ = std::process::Command::new("git")
@@ -308,13 +323,13 @@ fn is_inside_git_repo_inside_repo() {
 
 #[test]
 fn is_inside_git_repo_outside_repo() {
-    let tmp = TempDir::new("no-git").unwrap();
+    let tmp = test_tempdir("no-git");
     assert!(!is_inside_git_repo(tmp.path()));
 }
 
 #[test]
 fn remove_git_worktree_returns_output() {
-    let tmp = TempDir::new("worktree-remove").unwrap();
+    let tmp = test_tempdir("worktree-remove");
 
     // Initialize a git repo first
     let _ = std::process::Command::new("git")
@@ -416,7 +431,7 @@ fn extract_prefix_date_edge_cases() {
 
 #[test]
 fn matching_folders_with_special_chars() {
-    let tmp = TempDir::new("match-special").unwrap();
+    let tmp = test_tempdir("match-special");
     std::fs::create_dir(tmp.path().join("my-project_v2")).unwrap();
     std::fs::create_dir(tmp.path().join("2024-01-15 my-project_v2")).unwrap();
 
@@ -426,7 +441,7 @@ fn matching_folders_with_special_chars() {
 
 #[test]
 fn matching_folders_nested_search() {
-    let tmp = TempDir::new("match-nested").unwrap();
+    let tmp = test_tempdir("match-nested");
     let nested = tmp.path().join("parent").join("child");
     std::fs::create_dir_all(&nested).unwrap();
 
@@ -437,7 +452,7 @@ fn matching_folders_nested_search() {
 
 #[test]
 fn get_folder_size_mb_large_files() {
-    let tmp = TempDir::new("size-large").unwrap();
+    let tmp = test_tempdir("size-large");
     // Create a 2MB file
     let content = vec![0u8; 2 * 1024 * 1024];
     std::fs::write(tmp.path().join("large.bin"), content).unwrap();
@@ -448,7 +463,7 @@ fn get_folder_size_mb_large_files() {
 
 #[test]
 fn get_folder_size_mb_nested_dirs() {
-    let tmp = TempDir::new("size-nested").unwrap();
+    let tmp = test_tempdir("size-nested");
     let nested = tmp.path().join("level1").join("level2");
     std::fs::create_dir_all(&nested).unwrap();
     std::fs::write(nested.join("file.txt"), "content").unwrap();
@@ -460,7 +475,7 @@ fn get_folder_size_mb_nested_dirs() {
 
 #[test]
 fn get_folder_size_mb_with_symlinks() {
-    let tmp = TempDir::new("size-symlinks").unwrap();
+    let tmp = test_tempdir("size-symlinks");
     let real_file = tmp.path().join("real.txt");
     std::fs::write(&real_file, "content").unwrap();
 
@@ -551,7 +566,7 @@ fn prefix_with_date_uses_separator() {
 
 #[test]
 fn matching_folders_with_dash_separated_date() {
-    let tmp = TempDir::new("match-dash").unwrap();
+    let tmp = test_tempdir("match-dash");
     let base = tmp.path();
     std::fs::create_dir(base.join("2024-01-15-aaa-bbb")).unwrap();
 
@@ -607,7 +622,7 @@ fn generate_prefix_date_valid_custom_format() {
 
 #[test]
 fn matching_folders_with_custom_date_format() {
-    let tmp = TempDir::new("match-custom-format").unwrap();
+    let tmp = test_tempdir("match-custom-format");
     let base = tmp.path();
     std::fs::create_dir(base.join("06-11-2026-demo")).unwrap();
 
@@ -621,7 +636,7 @@ fn matching_folders_with_custom_date_format() {
 
 #[test]
 fn matching_folders_with_format_still_finds_default_dated_folders() {
-    let tmp = TempDir::new("match-mixed-formats").unwrap();
+    let tmp = test_tempdir("match-mixed-formats");
     let base = tmp.path();
     std::fs::create_dir(base.join("2024-01-15 demo")).unwrap();
     std::fs::create_dir(base.join("06-11-2026 demo")).unwrap();

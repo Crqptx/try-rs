@@ -7,8 +7,23 @@
 use std::fs;
 use std::path::PathBuf;
 
-use tempdir::TempDir;
 use try_rs::utils::*;
+
+/// Test scratch lives under `~/work/testing` (override: `TRY_RS_TEST_DIR`)
+/// so test artifacts never land in the real tries directory, and the
+/// maintained `tempfile` crate removes read-only git fixtures reliably.
+fn test_tempdir(prefix: &str) -> tempfile::TempDir {
+    let root = std::env::var_os("TRY_RS_TEST_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join("work").join("testing")))
+        .unwrap_or_else(std::env::temp_dir);
+    std::fs::create_dir_all(&root).expect("create test root");
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(root)
+        .expect("create test tempdir")
+}
 
 fn rng(seed: u64) -> impl FnMut() -> u64 {
     let mut a = seed;
@@ -184,7 +199,7 @@ fn expand_path_tilde_and_passthrough_properties() {
 #[test]
 fn matching_folders_matches_oracle_over_random_trees() {
     let mut r = rng(0xabcd);
-    let tmp = TempDir::new("inv-match").unwrap();
+    let tmp = test_tempdir("inv-match");
     let root = tmp.path().to_path_buf();
     let plain = ["alpha", "beta", "gamma-proj"];
     let dated = ["2026-01-02-delta", "2026-12-31-epsilon"];
@@ -230,7 +245,7 @@ fn matching_folders_matches_oracle_over_random_trees() {
 
 #[test]
 fn folder_size_sums_regular_files() {
-    let tmp = TempDir::new("inv-size").unwrap();
+    let tmp = test_tempdir("inv-size");
     let root = tmp.path();
     fs::create_dir(root.join("sub")).unwrap();
     fs::write(root.join("a.bin"), vec![0u8; 1000]).unwrap();

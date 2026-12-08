@@ -213,16 +213,15 @@ fn handle_worktree(
         new_path.display()
     );
 
-    let branch_exists = std::process::Command::new("git")
+    let branch_exists = match std::process::Command::new("git")
         .args(["show-ref", &format!("refs/heads/{branch_name}")])
-        .stdout(std::io::stderr())
-        .stderr(Stdio::inherit())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .status()
-        .map(|s| s.success())
-        .unwrap_or_else(|_| {
-            eprintln!("Error: Failed to create worktree.");
-            std::process::exit(1);
-        });
+    {
+        Ok(s) => s.success(),
+        Err(e) => bail!("Failed to check worktree branch: {e}"),
+    };
 
     let new_path_str = new_path.to_string_lossy();
     let status = if branch_exists {
@@ -244,8 +243,7 @@ fn handle_worktree(
             print_cd_or_editor(&new_path, false, &None);
         }
         _ => {
-            eprintln!("Error: Failed to create worktree.");
-            std::process::exit(1);
+            bail!("Failed to create worktree.");
         }
     }
 
@@ -268,7 +266,11 @@ fn detect_and_setup_shell() -> Result<()> {
         io::stderr().flush()?;
         let mut input = String::new();
         io::stdin().read_line(&mut input)?;
-        if input.trim().is_empty() || input.trim().eq_ignore_ascii_case("y") {
+        let answer = input.trim();
+        let accepted = answer.is_empty()
+            || answer.eq_ignore_ascii_case("y")
+            || answer.eq_ignore_ascii_case("yes");
+        if accepted {
             setup_shell(s)?;
         }
     }
@@ -367,7 +369,12 @@ fn handle_new_folder(
     let mut new_name = apply_name_separator(name, name_separator);
     if Some(true) == apply_date_prefix {
         let date_prefix = generate_prefix_date(date_prefix_format);
-        if !new_name.starts_with(&date_prefix) {
+        // Only skip when the name already carries today's prefix as a whole
+        // component (prefix + separator), not merely starts with its digits
+        // (e.g. "2026-12-08x" is a different name, not a dated one).
+        let already_prefixed = new_name == date_prefix
+            || new_name.starts_with(&format!("{}{name_separator}", date_prefix));
+        if !already_prefixed {
             new_name = prefix_with_date(&new_name, date_prefix_format, name_separator);
         }
     }
@@ -387,9 +394,16 @@ fn main() -> Result<()> {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(err) => {
-            let mut stdout = std::io::stdout();
-            write!(stdout, "{}", err).unwrap();
-            std::process::exit(if err.use_stderr() { 1 } else { 0 });
+            // Errors go to stderr, help/version to stdout (clap's convention),
+            // and a broken pipe (e.g. `--help | head -1`) must exit quietly
+            // instead of panicking on a failed write.
+            let rendered = err.render().to_string();
+            if err.use_stderr() {
+                let _ = write!(std::io::stderr(), "{rendered}");
+            } else {
+                let _ = write!(std::io::stdout(), "{rendered}");
+            }
+            std::process::exit(err.exit_code());
         }
     };
     let AppConfig {
@@ -473,7 +487,7 @@ fn main() -> Result<()> {
         detect_and_setup_shell()?;
     }
 
-    let selection_result: SelectionResult;
+    let mut selection_result = SelectionResult::None;
     let mut open_editor = false;
     let mut selected_dir = tries_dirs[active_tab].clone();
 
@@ -506,7 +520,10 @@ fn main() -> Result<()> {
     let (matching_folders, query) = match &name_or_url {
         Some(name) => {
             let folder_name = if utils::is_git_url(name) {
-                let repo_name = utils::extract_repo_name(name);
+                let repo_name = match utils::parse_github_pull_request_url(name) {
+                    Some((clone_url, _)) => utils::extract_repo_name(&clone_url),
+                    None => utils::extract_repo_name(name),
+                };
                 &destination.clone().unwrap_or(repo_name)
             } else {
                 name
@@ -533,112 +550,100 @@ fn main() -> Result<()> {
         if matching_folders.is_empty() {
             selection_result = SelectionResult::New(name.clone());
         } else {
-            let (matched_dir, folder_name) = matching_folders
-                .into_iter()
-                .next()
-                .expect("must have exactly 1 items here");
-            selected_dir = matched_dir;
-            selection_result = SelectionResult::Folder(folder_name);
+            if let Some((matched_dir, folder_name)) = matching_folders.into_iter().next() {
+                selected_dir = matched_dir;
+                selection_result = SelectionResult::Folder(folder_name);
+            }
         }
     } else {
-        let has_multiple_tabs = tries_dirs.len() > 1;
+        const DEFAULT_INLINE_PICKER_HEIGHT: u16 = 18;
+        const MIN_INLINE_PICKER_HEIGHT: u16 = 8;
 
-        if !has_multiple_tabs && matching_folders.len() > 1 {
-            selection_result = matching_folders
-                .into_iter()
-                .next()
-                .map(|(_, n)| SelectionResult::Folder(n))
-                .unwrap_or(SelectionResult::None);
-        } else {
-            const DEFAULT_INLINE_PICKER_HEIGHT: u16 = 18;
-            const MIN_INLINE_PICKER_HEIGHT: u16 = 8;
-
-            if cli.inline_picker && (!io::stdin().is_terminal() || !io::stderr().is_terminal()) {
-                bail!("--inline_picker requires an interactive terminal session");
-            }
-
-            enable_raw_mode()?;
-            let mut terminal_guard = TerminalGuard {
-                alternate: !cli.inline_picker,
-                active: true,
-            };
-            let mut stderr = io::stderr();
-            let mut inline_picker_area = None;
-
-            if !cli.inline_picker {
-                execute!(stderr, EnterAlternateScreen)?;
-            }
-
-            let backend = CrosstermBackend::new(stderr);
-            let mut terminal = if cli.inline_picker {
-                let inline_height = cli
-                    .inline_height
-                    .unwrap_or(DEFAULT_INLINE_PICKER_HEIGHT)
-                    .max(MIN_INLINE_PICKER_HEIGHT);
-
-                let mut backend = backend;
-                let picker_area =
-                    compute_inline_picker_area(&mut backend, inline_height).map_err(|err| {
-                        anyhow!("--inline_picker requires an interactive terminal session ({err})")
-                    })?;
-                inline_picker_area = Some(picker_area);
-
-                Terminal::with_options(
-                    backend,
-                    TerminalOptions {
-                        viewport: Viewport::Fixed(picker_area),
-                    },
-                )?
-            } else {
-                Terminal::new(backend)?
-            };
-
-            let mut app = App::new(
-                tries_dir.clone(),
-                theme,
-                editor_cmd.clone(),
-                config_path.clone(),
-                apply_date_prefix,
-                date_prefix_format.clone(),
-                transparent_background.unwrap_or(true),
-                query,
-                tries_dirs.clone(),
-                active_tab,
-                show_disk,
-            );
-            app.show_preview = show_preview;
-            app.show_legend = show_legend;
-            app.right_panel_visible = show_right_panel;
-            app.right_panel_width = right_panel_width;
-            app.name_separator = config_name_separator;
-            let res = run_app(&mut terminal, app);
-
-            disable_raw_mode()?;
-            if cli.inline_picker {
-                if let Some(area) = inline_picker_area {
-                    let end_y = area.y.saturating_add(area.height);
-                    for row in area.y..end_y {
-                        execute!(
-                            terminal.backend_mut(),
-                            MoveTo(0, row),
-                            Clear(ClearType::CurrentLine)
-                        )?;
-                    }
-                    execute!(terminal.backend_mut(), MoveTo(0, area.y))?;
-                } else {
-                    terminal.clear()?;
-                }
-            } else {
-                execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-            }
-            terminal.show_cursor()?;
-            terminal_guard.active = false;
-
-            let (result_selection, result_editor, result_tab) = res?;
-            selection_result = result_selection;
-            open_editor = result_editor;
-            selected_dir = tries_dirs[result_tab].clone();
+        if cli.inline_picker && (!io::stdin().is_terminal() || !io::stderr().is_terminal()) {
+            bail!("--inline_picker requires an interactive terminal session");
         }
+
+        enable_raw_mode()?;
+        let mut terminal_guard = TerminalGuard {
+            alternate: !cli.inline_picker,
+            active: true,
+        };
+        let mut stderr = io::stderr();
+        let mut inline_picker_area = None;
+
+        if !cli.inline_picker {
+            execute!(stderr, EnterAlternateScreen)?;
+        }
+
+        let backend = CrosstermBackend::new(stderr);
+        let mut terminal = if cli.inline_picker {
+            let inline_height = cli
+                .inline_height
+                .unwrap_or(DEFAULT_INLINE_PICKER_HEIGHT)
+                .max(MIN_INLINE_PICKER_HEIGHT);
+
+            let mut backend = backend;
+            let picker_area =
+                compute_inline_picker_area(&mut backend, inline_height).map_err(|err| {
+                    anyhow!("--inline_picker requires an interactive terminal session ({err})")
+                })?;
+            inline_picker_area = Some(picker_area);
+
+            Terminal::with_options(
+                backend,
+                TerminalOptions {
+                    viewport: Viewport::Fixed(picker_area),
+                },
+            )?
+        } else {
+            Terminal::new(backend)?
+        };
+
+        let mut app = App::new(
+            tries_dir.clone(),
+            theme,
+            editor_cmd.clone(),
+            config_path.clone(),
+            apply_date_prefix,
+            date_prefix_format.clone(),
+            transparent_background.unwrap_or(true),
+            query,
+            tries_dirs.clone(),
+            active_tab,
+            show_disk,
+        );
+        app.show_preview = show_preview;
+        app.show_legend = show_legend;
+        app.right_panel_visible = show_right_panel;
+        app.right_panel_width = right_panel_width;
+        app.name_separator = config_name_separator;
+        let res = run_app(&mut terminal, app);
+
+        disable_raw_mode()?;
+        if cli.inline_picker {
+            if let Some(area) = inline_picker_area {
+                let end_y = area.y.saturating_add(area.height);
+                for row in area.y..end_y {
+                    execute!(
+                        terminal.backend_mut(),
+                        MoveTo(0, row),
+                        Clear(ClearType::CurrentLine)
+                    )?;
+                }
+                execute!(terminal.backend_mut(), MoveTo(0, area.y))?;
+            } else {
+                terminal.clear()?;
+            }
+        } else {
+            execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+        }
+        terminal.show_cursor()?;
+        terminal_guard.active = false;
+
+        let (result_selection, result_editor, result_tab) = res?;
+        selection_result = result_selection;
+        open_editor = result_editor;
+        selected_dir = tries_dirs[result_tab].clone();
     }
 
     match selection_result {
@@ -681,6 +686,20 @@ fn main() -> Result<()> {
 mod regression_tests {
     use super::*;
 
+    /// Test scratch under `~/work/testing` (override: `TRY_RS_TEST_DIR`).
+    fn test_tempdir(prefix: &str) -> tempfile::TempDir {
+        let root = std::env::var_os("TRY_RS_TEST_DIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| dirs::home_dir().map(|h| h.join("work").join("testing")))
+            .unwrap_or_else(std::env::temp_dir);
+        std::fs::create_dir_all(&root).expect("create test root");
+        tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir_in(root)
+            .expect("create test tempdir")
+    }
+
     #[test]
     fn quotes_powershell_and_nushell_paths() {
         let path = std::path::Path::new("O'Brien; $x '# end");
@@ -693,7 +712,7 @@ mod regression_tests {
 
     #[test]
     fn installed_powershell_and_nushell_keep_editor_arguments_literal() {
-        let temporary = tempdir::TempDir::new("try-shell-literals").unwrap();
+        let temporary = test_tempdir("try-shell-literals");
         let value = "O'Brien; $(touch INJECTED) '# '## [test] \\ end\nnext";
         for (program, shell) in [
             ("pwsh", "powershell"),

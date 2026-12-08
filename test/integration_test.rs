@@ -8,7 +8,22 @@ use std::{
 use std::os::unix::process::ExitStatusExt;
 
 use chrono::Local;
-use tempdir::TempDir;
+
+/// Test scratch lives under `~/work/testing` (override: `TRY_RS_TEST_DIR`)
+/// so test artifacts never land in the real tries directory, and the
+/// maintained `tempfile` crate removes read-only git fixtures reliably.
+fn test_tempdir(prefix: &str) -> tempfile::TempDir {
+    let root = std::env::var_os("TRY_RS_TEST_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join("work").join("testing")))
+        .unwrap_or_else(std::env::temp_dir);
+    std::fs::create_dir_all(&root).expect("create test root");
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(root)
+        .expect("create test tempdir")
+}
 
 fn cd_command(path: &Path) -> String {
     if cfg!(windows) {
@@ -343,12 +358,12 @@ struct Output {
 }
 
 struct Harness {
-    dir: TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Harness {
     fn new(with_date_prefix: bool) -> Self {
-        let dir = TempDir::new("try-test").expect("couldn't generate temp directory for test");
+        let dir = test_tempdir("try-test");
 
         let mut config = String::new();
         config.push_str(&path_config(&dir.path().join("tries")));
@@ -510,7 +525,7 @@ fn existing_folder_cd_does_not_recreate() {
 
 #[test]
 fn config_with_editor_field() {
-    let dir = TempDir::new("try-editor-test").unwrap();
+    let dir = test_tempdir("try-editor-test");
     let config = path_config(&dir.path().join("tries")) + "editor = \"vim\"\n";
     fs::write(dir.path().join("config.toml"), config).unwrap();
 
@@ -528,7 +543,7 @@ fn config_with_editor_field() {
 
 #[test]
 fn config_with_theme() {
-    let dir = TempDir::new("try-theme-test").unwrap();
+    let dir = test_tempdir("try-theme-test");
     let config = path_config(&dir.path().join("tries")) + "theme = \"Dracula\"\n";
     fs::write(dir.path().join("config.toml"), config).unwrap();
 
@@ -549,7 +564,7 @@ fn config_with_theme() {
 
 #[test]
 fn config_with_invalid_theme_falls_back() {
-    let dir = TempDir::new("try-bad-theme").unwrap();
+    let dir = test_tempdir("try-bad-theme");
     let config = path_config(&dir.path().join("tries")) + "theme = \"NonExistentTheme\"\n";
     fs::write(dir.path().join("config.toml"), config).unwrap();
 
@@ -572,7 +587,7 @@ fn config_with_invalid_theme_falls_back() {
 #[test]
 fn try_path_env_overrides_config() {
     let h = Harness::new(false);
-    let override_dir = TempDir::new("try-override-path").unwrap();
+    let override_dir = test_tempdir("try-override-path");
 
     let p = h.run_try_with_env(
         &["env-proj"],

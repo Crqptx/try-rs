@@ -4,6 +4,39 @@ Upstream history remains the source of truth for everything up to v1.7.17
 (`tassiovirginio/try-rs` tags). This file records only what this fork
 (`Crqptx/try-rs`) adds on top.
 
+## 1.7.19 (fork, 2026-12-08)
+
+- **Code-audit fixes**: multi-match selections no longer silently pick the
+  first filesystem-order match; PR URLs derive the repo folder name so
+  existing clones match; `TRY_PATH` is split and tilde-expanded like config
+  paths; editor precedence matches the docs (env wins); custom date formats
+  fall back when unparseable; symlink/junction folders appear in the TUI;
+  locked/dirty worktree deletes escalate `--force` and report fuller errors;
+  rename rejects path separators and handles case-only renames via a temp
+  intermediate; cross-volume moves copy when rename cannot; deleting the
+  current folder is refused; `current_entries` refreshes on tab switch and
+  rename; exact-match checks display names; TUI config saves honour
+  `TRY_CONFIG_DIR`/`XDG_CONFIG_HOME`; setup prompt accepts `yes`.
+- **Config schema**: `tries_paths` persists as a TOML array (comma-containing
+  paths survive save/reload; legacy comma-joined strings still load) and
+  `save_config` takes `&Config`.
+- **Performance**: TUI scan is one `read_dir` per entry (child names decide
+  marker flags) instead of eleven stats — ~4× faster startup scan at 2000
+  entries; folder-size walks are cancellable and cached per tab; list items
+  are built only for the visible window; fish configured-check no longer
+  spawns `fish` per launch; Windows free-space is reported via
+  `GetDiskFreeSpaceExW` instead of "N/A".
+- Shell integration: stale-marker repair when appending to RC files,
+  exact file-stem shell detection on Windows, `where`-based installed-shell
+  checks, completion scripts preserve spaces in tries paths.
+- Tests: scratch moved from `%TEMP%` to `~/work/testing`
+  (`TRY_RS_TEST_DIR` overrides) and the unmaintained `tempdir` crate replaced
+  with `tempfile` 3.27, whose Windows cleanup handles read-only git fixtures
+  — test folders no longer leak into the real tries directory or `%TEMP%`.
+- Dependencies updated to latest compatible: anyhow 1.0.105, chrono 0.4.45,
+  clap 4.6.10, dirs 7.0.0, ratatui 0.30.2, serde 1.0.229, toml 1.2.3,
+  libc 0.2.191; lockfile refreshed. Package author set to the fork owner.
+
 ## 1.7.18 (fork, 2026-12-08)
 
 - **Merged upstream through v1.7.17** (`e1141a0`): configurable name

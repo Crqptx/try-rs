@@ -1,7 +1,22 @@
 use std::time::SystemTime;
-use tempdir::TempDir;
 use try_rs::themes::Theme;
 use try_rs::tui::{App, TryEntry};
+
+/// Test scratch lives under `~/work/testing` (override: `TRY_RS_TEST_DIR`)
+/// so test artifacts never land in the real tries directory, and the
+/// maintained `tempfile` crate removes read-only git fixtures reliably.
+fn test_tempdir(prefix: &str) -> tempfile::TempDir {
+    let root = std::env::var_os("TRY_RS_TEST_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join("work").join("testing")))
+        .unwrap_or_else(std::env::temp_dir);
+    std::fs::create_dir_all(&root).expect("create test root");
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(root)
+        .expect("create test tempdir")
+}
 
 #[test]
 fn try_entry_default_values() {
@@ -91,7 +106,7 @@ fn try_entry_with_flags() {
 
 #[test]
 fn app_new_with_empty_directory() {
-    let tmp = TempDir::new("app-empty").unwrap();
+    let tmp = test_tempdir("app-empty");
     let theme = Theme::default();
 
     let app = App::new(
@@ -115,7 +130,7 @@ fn app_new_with_empty_directory() {
 
 #[test]
 fn app_new_with_folders() {
-    let tmp = TempDir::new("app-folders").unwrap();
+    let tmp = test_tempdir("app-folders");
     std::fs::create_dir(tmp.path().join("folder1")).unwrap();
     std::fs::create_dir(tmp.path().join("folder2")).unwrap();
 
@@ -140,7 +155,7 @@ fn app_new_with_folders() {
 
 #[test]
 fn app_new_detects_git() {
-    let tmp = TempDir::new("app-git").unwrap();
+    let tmp = test_tempdir("app-git");
     let git_dir = tmp.path().join("git-project");
     std::fs::create_dir(&git_dir).unwrap();
     std::fs::create_dir(git_dir.join(".git")).unwrap();
@@ -166,7 +181,7 @@ fn app_new_detects_git() {
 
 #[test]
 fn app_new_detects_cargo() {
-    let tmp = TempDir::new("app-cargo").unwrap();
+    let tmp = test_tempdir("app-cargo");
     let cargo_dir = tmp.path().join("rust-project");
     std::fs::create_dir(&cargo_dir).unwrap();
     std::fs::write(cargo_dir.join("Cargo.toml"), "[package]").unwrap();
@@ -192,7 +207,7 @@ fn app_new_detects_cargo() {
 
 #[test]
 fn app_new_detects_python() {
-    let tmp = TempDir::new("app-python").unwrap();
+    let tmp = test_tempdir("app-python");
     let py_dir = tmp.path().join("python-project");
     std::fs::create_dir(&py_dir).unwrap();
     std::fs::write(py_dir.join("pyproject.toml"), "[project]").unwrap();
@@ -218,7 +233,7 @@ fn app_new_detects_python() {
 
 #[test]
 fn app_new_with_date_prefix() {
-    let tmp = TempDir::new("app-dated").unwrap();
+    let tmp = test_tempdir("app-dated");
     std::fs::create_dir(tmp.path().join("2024-01-15 my-project")).unwrap();
 
     let theme = Theme::default();
@@ -243,7 +258,7 @@ fn app_new_with_date_prefix() {
 
 #[test]
 fn app_new_with_query() {
-    let tmp = TempDir::new("app-query").unwrap();
+    let tmp = test_tempdir("app-query");
     std::fs::create_dir(tmp.path().join("alpha")).unwrap();
     std::fs::create_dir(tmp.path().join("beta")).unwrap();
 
@@ -269,7 +284,7 @@ fn app_new_with_query() {
 
 #[test]
 fn app_update_search_empty_query() {
-    let tmp = TempDir::new("app-search").unwrap();
+    let tmp = test_tempdir("app-search");
     std::fs::create_dir(tmp.path().join("folder1")).unwrap();
     std::fs::create_dir(tmp.path().join("folder2")).unwrap();
 
@@ -296,7 +311,7 @@ fn app_update_search_empty_query() {
 
 #[test]
 fn app_update_search_with_match() {
-    let tmp = TempDir::new("app-search-match").unwrap();
+    let tmp = test_tempdir("app-search-match");
     std::fs::create_dir(tmp.path().join("alpha-test")).unwrap();
     std::fs::create_dir(tmp.path().join("beta")).unwrap();
 
@@ -324,7 +339,7 @@ fn app_update_search_with_match() {
 
 #[test]
 fn app_update_search_populates_match_indices() {
-    let tmp = TempDir::new("app-search-indices").unwrap();
+    let tmp = test_tempdir("app-search-indices");
     std::fs::create_dir(tmp.path().join("alpha-test")).unwrap();
 
     let theme = Theme::default();
@@ -351,7 +366,7 @@ fn app_update_search_populates_match_indices() {
 
 #[test]
 fn app_update_search_maps_indices_for_prefixed_names() {
-    let tmp = TempDir::new("app-search-prefix-indices").unwrap();
+    let tmp = test_tempdir("app-search-prefix-indices");
     std::fs::create_dir(tmp.path().join("2026-02-01 project-alpha")).unwrap();
 
     let theme = Theme::default();
@@ -379,7 +394,7 @@ fn app_update_search_maps_indices_for_prefixed_names() {
 
 #[test]
 fn app_update_search_no_match() {
-    let tmp = TempDir::new("app-search-none").unwrap();
+    let tmp = test_tempdir("app-search-none");
     std::fs::create_dir(tmp.path().join("folder1")).unwrap();
 
     let theme = Theme::default();
@@ -405,7 +420,7 @@ fn app_update_search_no_match() {
 
 #[test]
 fn app_update_search_resets_index() {
-    let tmp = TempDir::new("app-index").unwrap();
+    let tmp = test_tempdir("app-index");
     std::fs::create_dir(tmp.path().join("a")).unwrap();
     std::fs::create_dir(tmp.path().join("b")).unwrap();
     std::fs::create_dir(tmp.path().join("c")).unwrap();
@@ -434,7 +449,7 @@ fn app_update_search_resets_index() {
 
 #[test]
 fn app_delete_selected_removes_entry() {
-    let tmp = TempDir::new("app-delete").unwrap();
+    let tmp = test_tempdir("app-delete");
     std::fs::create_dir(tmp.path().join("to-delete")).unwrap();
 
     let theme = Theme::default();
@@ -461,7 +476,7 @@ fn app_delete_selected_removes_entry() {
 
 #[test]
 fn app_delete_selected_sets_status() {
-    let tmp = TempDir::new("app-delete-status").unwrap();
+    let tmp = test_tempdir("app-delete-status");
     std::fs::create_dir(tmp.path().join("deleted")).unwrap();
 
     let theme = Theme::default();
@@ -487,7 +502,7 @@ fn app_delete_selected_sets_status() {
 
 #[test]
 fn app_has_all_themes() {
-    let tmp = TempDir::new("app-themes").unwrap();
+    let tmp = test_tempdir("app-themes");
     let theme = Theme::default();
 
     let app = App::new(
@@ -509,7 +524,7 @@ fn app_has_all_themes() {
 
 #[test]
 fn app_detects_mise() {
-    let tmp = TempDir::new("app-mise").unwrap();
+    let tmp = test_tempdir("app-mise");
     let dir = tmp.path().join("mise-project");
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("mise.toml"), "[tools]").unwrap();
@@ -535,7 +550,7 @@ fn app_detects_mise() {
 
 #[test]
 fn app_detects_maven() {
-    let tmp = TempDir::new("app-maven").unwrap();
+    let tmp = test_tempdir("app-maven");
     let dir = tmp.path().join("java-project");
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("pom.xml"), "<project></project>").unwrap();
@@ -561,7 +576,7 @@ fn app_detects_maven() {
 
 #[test]
 fn app_detects_go() {
-    let tmp = TempDir::new("app-go").unwrap();
+    let tmp = test_tempdir("app-go");
     let dir = tmp.path().join("go-project");
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("go.mod"), "module test").unwrap();
@@ -587,7 +602,7 @@ fn app_detects_go() {
 
 #[test]
 fn app_detects_flutter() {
-    let tmp = TempDir::new("app-flutter").unwrap();
+    let tmp = test_tempdir("app-flutter");
     let dir = tmp.path().join("flutter-project");
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("pubspec.yaml"), "name: test").unwrap();
@@ -613,7 +628,7 @@ fn app_detects_flutter() {
 
 #[test]
 fn app_detects_python_requirements() {
-    let tmp = TempDir::new("app-py-req").unwrap();
+    let tmp = test_tempdir("app-py-req");
     let dir = tmp.path().join("python-project");
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("requirements.txt"), "requests").unwrap();
@@ -639,7 +654,7 @@ fn app_detects_python_requirements() {
 
 #[test]
 fn app_detects_gitmodules() {
-    let tmp = TempDir::new("app-gitmodules").unwrap();
+    let tmp = test_tempdir("app-gitmodules");
     let dir = tmp.path().join("project-with-submodules");
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join(".gitmodules"), "[submodule]").unwrap();
@@ -665,7 +680,7 @@ fn app_detects_gitmodules() {
 
 #[test]
 fn app_sorted_by_modified() {
-    let tmp = TempDir::new("app-sorted").unwrap();
+    let tmp = test_tempdir("app-sorted");
     let dir1 = tmp.path().join("older");
     let dir2 = tmp.path().join("newer");
     std::fs::create_dir(&dir1).unwrap();
@@ -693,7 +708,7 @@ fn app_sorted_by_modified() {
 
 #[test]
 fn app_ignores_files() {
-    let tmp = TempDir::new("app-files").unwrap();
+    let tmp = test_tempdir("app-files");
     std::fs::write(tmp.path().join("not-a-dir.txt"), "content").unwrap();
     std::fs::create_dir(tmp.path().join("actual-dir")).unwrap();
 
@@ -718,7 +733,7 @@ fn app_ignores_files() {
 
 #[test]
 fn app_show_new_option_on_partial_match() {
-    let tmp = TempDir::new("app-new-partial").unwrap();
+    let tmp = test_tempdir("app-new-partial");
     std::fs::create_dir(tmp.path().join("try-rs")).unwrap();
     std::fs::create_dir(tmp.path().join("try")).unwrap();
 
@@ -745,7 +760,7 @@ fn app_show_new_option_on_partial_match() {
 
 #[test]
 fn app_hide_new_option_on_exact_match() {
-    let tmp = TempDir::new("app-new-exact").unwrap();
+    let tmp = test_tempdir("app-new-exact");
     std::fs::create_dir(tmp.path().join("try-rs")).unwrap();
     std::fs::create_dir(tmp.path().join("try")).unwrap();
 
@@ -775,7 +790,7 @@ fn app_hide_new_option_on_exact_match() {
 
 #[test]
 fn app_hide_new_option_on_empty_query() {
-    let tmp = TempDir::new("app-new-empty").unwrap();
+    let tmp = test_tempdir("app-new-empty");
     std::fs::create_dir(tmp.path().join("try-rs")).unwrap();
 
     let theme = Theme::default();
@@ -801,7 +816,7 @@ fn app_hide_new_option_on_empty_query() {
 
 #[test]
 fn app_new_with_custom_date_prefix_format() {
-    let tmp = TempDir::new("app-custom-dated").unwrap();
+    let tmp = test_tempdir("app-custom-dated");
     std::fs::create_dir(tmp.path().join("06-11-2026-demo")).unwrap();
 
     let app = App::new(
