@@ -1,5 +1,10 @@
 use ratatui::style::Color;
 
+/// Shorthand for a truecolor value written as `0xRRGGBB`.
+const fn h(hex: u32) -> Color {
+    Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
 #[derive(Clone)]
 pub struct Theme {
     pub name: String,
@@ -56,1131 +61,386 @@ impl Default for Theme {
     }
 }
 
-/// A palette of named base colors used to construct themes via standard mapping.
-/// Most themes map these roles consistently:
-///   accent1 → title_try, preview_title, icon_flutter
-///   accent2 → title_rs, popup_text, icon_maven, icon_git
-///   warm    → search_title, list_match_fg, icon_rust, icon_mise
-///   cool    → icon_go
-///   green   → folder_title, icon_worktree
-///   yellow  → disk_title, status_message, icon_python, icon_folder
-///   purple  → legends_title, icon_gitmodules
-///   overlay → all borders, helpers_colors
-///   subtext → list_date, icon_worktree_lock, icon_file
-///   surface → list_highlight_bg
-///   text    → list_highlight_fg
-///   base    → popup_bg
-struct Palette {
-    accent1: Color,
-    accent2: Color,
-    warm: Color,
-    cool: Color,
-    green: Color,
-    yellow: Color,
-    purple: Color,
-    overlay: Color,
-    subtext: Color,
-    surface: Color,
-    text: Color,
-    base: Color,
+/// Declare a theme constructor from its 12-color palette plus optional
+/// per-field overrides. Positional arguments are listed in the doc comment
+/// on `from_palette`; overrides use `field: value`.
+macro_rules! theme {
+    ($fn_name:ident, $name:literal, $bg:expr,
+     [$($p:expr),* $(,)?],
+     [$($field:ident: $value:expr),* $(,)?]) => {
+        pub fn $fn_name() -> Self {
+            Self {
+                $($field: $value,)*
+                ..Self::from_palette($name, $bg, [$($p),*])
+            }
+        }
+    };
 }
 
 impl Theme {
     /// Build a theme from a palette using the standard role mapping.
-    fn from_palette(name: &str, background: Option<Color>, p: Palette) -> Self {
+    ///
+    /// Palette order: accent1 (title_try, preview_title, icon_flutter),
+    /// accent2 (title_rs, popup_text, icon_maven, icon_git), warm (search_title,
+    /// list_match_fg, icon_rust, icon_mise), cool (icon_go), green
+    /// (folder_title, icon_worktree), yellow (disk_title, status_message,
+    /// icon_python, icon_folder), purple (legends_title, icon_gitmodules),
+    /// overlay (all borders, helpers_colors), subtext (list_date,
+    /// icon_worktree_lock, icon_file), surface (list_highlight_bg), text
+    /// (list_highlight_fg), base (popup_bg).
+    fn from_palette(name: &str, background: Option<Color>, p: [Color; 12]) -> Self {
+        let [
+            accent1,
+            accent2,
+            warm,
+            cool,
+            green,
+            yellow,
+            purple,
+            overlay,
+            subtext,
+            surface,
+            text,
+            base,
+        ] = p;
         Self {
             name: name.to_string(),
             background,
-            title_try: p.accent1,
-            title_rs: p.accent2,
-            search_title: p.warm,
-            search_border: p.overlay,
-            folder_title: p.green,
-            folder_border: p.overlay,
-            disk_title: p.yellow,
-            disk_border: p.overlay,
-            preview_title: p.accent1,
-            preview_border: p.overlay,
-            legends_title: p.purple,
-            legends_border: p.overlay,
-            list_date: p.subtext,
-            list_highlight_bg: p.surface,
-            list_highlight_fg: p.text,
-            list_match_fg: p.warm,
-            list_selected_fg: p.text,
-            helpers_colors: p.overlay,
-            status_message: p.yellow,
-            popup_bg: p.base,
-            popup_text: p.accent2,
-            icon_rust: p.warm,
-            icon_maven: p.accent2,
-            icon_flutter: p.accent1,
-            icon_go: p.cool,
-            icon_python: p.yellow,
-            icon_mise: p.warm,
-            icon_worktree: p.green,
-            icon_worktree_lock: p.subtext,
-            icon_gitmodules: p.purple,
-            icon_git: p.accent2,
-            icon_folder: p.yellow,
-            icon_file: p.subtext,
+            title_try: accent1,
+            title_rs: accent2,
+            search_title: warm,
+            search_border: overlay,
+            folder_title: green,
+            folder_border: overlay,
+            disk_title: yellow,
+            disk_border: overlay,
+            preview_title: accent1,
+            preview_border: overlay,
+            legends_title: purple,
+            legends_border: overlay,
+            list_date: subtext,
+            list_highlight_bg: surface,
+            list_highlight_fg: text,
+            list_match_fg: warm,
+            list_selected_fg: text,
+            helpers_colors: overlay,
+            status_message: yellow,
+            popup_bg: base,
+            popup_text: accent2,
+            icon_rust: warm,
+            icon_maven: accent2,
+            icon_flutter: accent1,
+            icon_go: cool,
+            icon_python: yellow,
+            icon_mise: warm,
+            icon_worktree: green,
+            icon_worktree_lock: subtext,
+            icon_gitmodules: purple,
+            icon_git: accent2,
+            icon_folder: yellow,
+            icon_file: subtext,
         }
     }
 
-    /// Build the default theme (light-on-dark, no explicit background).
-    pub fn default_theme() -> Self {
-        Self {
-            // Default theme keeps original hardcoded icon colors for real-world brands
-            icon_rust: Color::Rgb(230, 100, 50),
-            icon_maven: Color::Rgb(255, 150, 50),
-            icon_flutter: Color::Rgb(2, 123, 222),
-            icon_go: Color::Rgb(0, 173, 216),
-            icon_python: Color::Yellow,
-            icon_mise: Color::Rgb(250, 179, 135),
-            icon_worktree: Color::Rgb(100, 180, 100),
-            icon_worktree_lock: Color::White,
-            icon_gitmodules: Color::Rgb(180, 130, 200),
-            icon_git: Color::Rgb(240, 80, 50),
-            icon_folder: Color::Rgb(249, 226, 175),
-            icon_file: Color::Rgb(166, 173, 200),
-            ..Self::from_palette(
-                "Default",
-                None,
-                Palette {
-                    accent1: Color::Rgb(137, 180, 250), // Blue
-                    accent2: Color::Rgb(243, 139, 168), // Red
-                    warm: Color::Rgb(250, 179, 135),    // Peach
-                    cool: Color::Rgb(0, 173, 216),      // Cyan
-                    green: Color::Rgb(166, 227, 161),   // Green
-                    yellow: Color::Rgb(249, 226, 175),  // Yellow
-                    purple: Color::Rgb(203, 166, 247),  // Mauve
-                    overlay: Color::Rgb(147, 153, 178), // Overlay
-                    subtext: Color::Rgb(166, 173, 200), // Subtext
-                    surface: Color::Rgb(88, 91, 112),   // Surface
-                    text: Color::Rgb(205, 214, 244),    // Text
-                    base: Color::Rgb(30, 30, 46),       // Base
-                },
-            )
-        }
-    }
+    theme![default_theme, "Default", None,
+        [h(0x89b4fa), h(0xf38ba8), h(0xfab387), h(0x00add8), h(0xa6e3a1), h(0xf9e2af),
+         h(0xcba6f7), h(0x9399b2), h(0xa6adc8), h(0x585b70), h(0xcdd6f4), h(0x1e1e2e)],
+        [icon_rust: h(0xe66432), icon_maven: h(0xff9632), icon_flutter: h(0x027bde),
+         icon_go: h(0x00add8), icon_python: Color::Yellow, icon_mise: h(0xfab387),
+         icon_worktree: h(0x64b464), icon_worktree_lock: Color::White,
+         icon_gitmodules: h(0xb482c8), icon_git: h(0xf05032), icon_folder: h(0xf9e2af),
+         icon_file: h(0xa6adc8)]
+    ];
 
-    /// Build the Catppuccin Mocha theme.
-    pub fn catppuccin_mocha() -> Self {
-        Self::from_palette(
-            "Catppuccin Mocha",
-            Some(Color::Rgb(30, 30, 46)),
-            Palette {
-                accent1: Color::Rgb(137, 180, 250), // Blue
-                accent2: Color::Rgb(243, 139, 168), // Red
-                warm: Color::Rgb(250, 179, 135),    // Peach
-                cool: Color::Rgb(148, 226, 213),    // Teal
-                green: Color::Rgb(166, 227, 161),   // Green
-                yellow: Color::Rgb(249, 226, 175),  // Yellow
-                purple: Color::Rgb(203, 166, 247),  // Mauve
-                overlay: Color::Rgb(147, 153, 178), // Overlay2
-                subtext: Color::Rgb(166, 173, 200), // Subtext0
-                surface: Color::Rgb(88, 91, 112),   // Surface2
-                text: Color::Rgb(205, 214, 244),    // Text
-                base: Color::Rgb(30, 30, 46),       // Base
-            },
-        )
-    }
+    theme![
+        catppuccin_mocha,
+        "Catppuccin Mocha",
+        Some(h(0x1e1e2e)),
+        [
+            h(0x89b4fa),
+            h(0xf38ba8),
+            h(0xfab387),
+            h(0x94e2d5),
+            h(0xa6e3a1),
+            h(0xf9e2af),
+            h(0xcba6f7),
+            h(0x9399b2),
+            h(0xa6adc8),
+            h(0x585b70),
+            h(0xcdd6f4),
+            h(0x1e1e2e)
+        ],
+        []
+    ];
 
-    /// Build the Catppuccin Macchiato theme.
-    pub fn catppuccin_macchiato() -> Self {
-        Self {
-            title_rs: Color::Rgb(238, 153, 160), // Maroon (not Red)
-            ..Self::from_palette(
-                "Catppuccin Macchiato",
-                Some(Color::Rgb(36, 39, 58)),
-                Palette {
-                    accent1: Color::Rgb(138, 173, 244), // Blue
-                    accent2: Color::Rgb(237, 135, 150), // Red
-                    warm: Color::Rgb(245, 169, 127),    // Peach
-                    cool: Color::Rgb(139, 213, 202),    // Teal
-                    green: Color::Rgb(166, 218, 149),   // Green
-                    yellow: Color::Rgb(238, 212, 159),  // Yellow
-                    purple: Color::Rgb(198, 160, 246),  // Mauve
-                    overlay: Color::Rgb(147, 154, 183), // Overlay1
-                    subtext: Color::Rgb(165, 173, 203), // Subtext0
-                    surface: Color::Rgb(91, 96, 120),   // Surface2
-                    text: Color::Rgb(202, 211, 245),    // Text
-                    base: Color::Rgb(36, 39, 58),       // Base
-                },
-            )
-        }
-    }
+    theme![catppuccin_macchiato, "Catppuccin Macchiato", Some(h(0x24273a)),
+        [h(0x8aadf4), h(0xed8796), h(0xf5a97f), h(0x8bd5ca), h(0xa6da95), h(0xeed49f),
+         h(0xc6a0f6), h(0x939ab7), h(0xa5adcb), h(0x5b6078), h(0xcad3f5), h(0x24273a)],
+        [title_rs: h(0xee99a0)]
+    ];
 
-    /// Build the Dracula theme.
-    pub fn dracula() -> Self {
-        let cyan = Color::Rgb(139, 233, 253);
-        Self {
-            preview_title: cyan,
-            list_date: cyan,
-            popup_text: Color::Rgb(255, 85, 85), // Red (not Pink)
-            icon_flutter: cyan,
-            icon_go: cyan,
-            icon_file: cyan,
-            icon_maven: Color::Rgb(255, 85, 85), // Red (not Pink)
-            icon_worktree_lock: Color::Rgb(248, 248, 242), // Foreground
-            ..Self::from_palette(
-                "Dracula",
-                Some(Color::Rgb(40, 42, 54)),
-                Palette {
-                    accent1: Color::Rgb(189, 147, 249), // Purple
-                    accent2: Color::Rgb(255, 121, 198), // Pink
-                    warm: Color::Rgb(255, 184, 108),    // Orange
-                    cool: Color::Rgb(139, 233, 253),    // Cyan
-                    green: Color::Rgb(80, 250, 123),    // Green
-                    yellow: Color::Rgb(241, 250, 140),  // Yellow
-                    purple: Color::Rgb(189, 147, 249),  // Purple
-                    overlay: Color::Rgb(98, 114, 164),  // Comment
-                    subtext: Color::Rgb(139, 233, 253), // Cyan (for dates)
-                    surface: Color::Rgb(68, 71, 90),    // Selection
-                    text: Color::Rgb(248, 248, 242),    // Foreground
-                    base: Color::Rgb(40, 42, 54),       // Background
-                },
-            )
-        }
-    }
+    theme![dracula, "Dracula", Some(h(0x282a36)),
+        [h(0xbd93f9), h(0xff79c6), h(0xffb86c), h(0x8be9fd), h(0x50fa7b), h(0xf1fa8c),
+         h(0xbd93f9), h(0x6272a4), h(0x8be9fd), h(0x44475a), h(0xf8f8f2), h(0x282a36)],
+        [preview_title: h(0x8be9fd), list_date: h(0x8be9fd), popup_text: h(0xff5555),
+         icon_flutter: h(0x8be9fd), icon_go: h(0x8be9fd), icon_file: h(0x8be9fd),
+         icon_maven: h(0xff5555), icon_worktree_lock: h(0xf8f8f2)]
+    ];
 
-    /// Build the JetBrains Darcula theme.
-    pub fn jetbrains_darcula() -> Self {
-        Self {
-            search_title: Color::Rgb(106, 135, 89),        // Green
-            list_match_fg: Color::Rgb(106, 135, 89),       // Green
-            disk_title: Color::Rgb(204, 120, 50),          // Orange
-            icon_maven: Color::Rgb(255, 198, 109),         // Gold
-            icon_worktree: Color::Rgb(106, 135, 89),       // Green
-            icon_worktree_lock: Color::Rgb(187, 187, 187), // Light Grey
-            ..Self::from_palette(
-                "JetBrains Darcula",
-                Some(Color::Rgb(43, 43, 43)),
-                Palette {
-                    accent1: Color::Rgb(78, 124, 238),  // Blue
-                    accent2: Color::Rgb(204, 120, 50),  // Orange
-                    warm: Color::Rgb(204, 120, 50),     // Orange
-                    cool: Color::Rgb(0, 173, 216),      // Go cyan
-                    green: Color::Rgb(255, 198, 109),   // Gold
-                    yellow: Color::Rgb(255, 198, 109),  // Gold
-                    purple: Color::Rgb(152, 118, 170),  // Purple
-                    overlay: Color::Rgb(128, 128, 128), // Grey
-                    subtext: Color::Rgb(128, 128, 128), // Grey
-                    surface: Color::Rgb(33, 66, 131),   // Selection
-                    text: Color::Rgb(187, 187, 187),    // Light Grey
-                    base: Color::Rgb(60, 63, 65),       // Bg
-                },
-            )
-        }
-    }
+    theme![jetbrains_darcula, "JetBrains Darcula", Some(h(0x2b2b2b)),
+        [h(0x4e7cee), h(0xcc7832), h(0xcc7832), h(0x00add8), h(0xffc66d), h(0xffc66d),
+         h(0x9876aa), h(0x808080), h(0x808080), h(0x214283), h(0xbbbbbb), h(0x3c3f41)],
+        [search_title: h(0x6a8759), list_match_fg: h(0x6a8759), disk_title: h(0xcc7832),
+         icon_maven: h(0xffc66d), icon_worktree: h(0x6a8759), icon_worktree_lock: h(0xbbbbbb)]
+    ];
 
-    /// Build the Gruvbox Dark theme.
-    pub fn gruvbox_dark() -> Self {
-        Self {
-            title_rs: Color::Rgb(250, 189, 47),            // Yellow
-            search_title: Color::Rgb(184, 187, 38),        // Green
-            list_match_fg: Color::Rgb(184, 187, 38),       // Green
-            folder_title: Color::Rgb(250, 189, 47),        // Yellow
-            disk_title: Color::Rgb(254, 128, 25),          // Orange
-            preview_title: Color::Rgb(131, 165, 152),      // Aqua
-            status_message: Color::Rgb(215, 153, 33),      // Orange
-            icon_flutter: Color::Rgb(131, 165, 152),       // Aqua
-            icon_worktree_lock: Color::Rgb(168, 153, 132), // Grey (overlay)
-            ..Self::from_palette(
-                "Gruvbox Dark",
-                Some(Color::Rgb(40, 40, 40)),
-                Palette {
-                    accent1: Color::Rgb(251, 73, 52),   // Red
-                    accent2: Color::Rgb(251, 73, 52),   // Red
-                    warm: Color::Rgb(254, 128, 25),     // Orange
-                    cool: Color::Rgb(131, 165, 152),    // Aqua
-                    green: Color::Rgb(184, 187, 38),    // Green
-                    yellow: Color::Rgb(250, 189, 47),   // Yellow
-                    purple: Color::Rgb(211, 134, 155),  // Purple
-                    overlay: Color::Rgb(168, 153, 132), // Grey
-                    subtext: Color::Rgb(146, 131, 116), // Grey
-                    surface: Color::Rgb(80, 73, 69),    // Bg2
-                    text: Color::Rgb(235, 219, 178),    // Fg
-                    base: Color::Rgb(40, 40, 40),       // Bg0
-                },
-            )
-        }
-    }
+    theme![gruvbox_dark, "Gruvbox Dark", Some(h(0x282828)),
+        [h(0xfb4934), h(0xfb4934), h(0xfe8019), h(0x83a598), h(0xb8bb26), h(0xfabd2f),
+         h(0xd3869b), h(0xa89984), h(0x928374), h(0x504945), h(0xebdbb2), h(0x282828)],
+        [title_rs: h(0xfabd2f), search_title: h(0xb8bb26), list_match_fg: h(0xb8bb26),
+         folder_title: h(0xfabd2f), disk_title: h(0xfe8019), preview_title: h(0x83a598),
+         status_message: h(0xd79921), icon_flutter: h(0x83a598), icon_worktree_lock: h(0xa89984)]
+    ];
 
-    /// Build the Nord theme.
-    pub fn nord() -> Self {
-        Self {
-            search_title: Color::Rgb(163, 190, 140),  // Green (not warm)
-            list_match_fg: Color::Rgb(163, 190, 140), // Green (not warm)
-            folder_title: Color::Rgb(235, 203, 139),  // Yellow (not green)
-            disk_title: Color::Rgb(208, 135, 112),    // Aurora Orange
-            icon_worktree: Color::Rgb(163, 190, 140), // Aurora Green
-            ..Self::from_palette(
-                "Nord",
-                Some(Color::Rgb(46, 52, 64)),
-                Palette {
-                    accent1: Color::Rgb(136, 192, 208), // Frost Cyan
-                    accent2: Color::Rgb(191, 97, 106),  // Aurora Red
-                    warm: Color::Rgb(208, 135, 112),    // Aurora Orange
-                    cool: Color::Rgb(136, 192, 208),    // Frost Cyan
-                    green: Color::Rgb(163, 190, 140),   // Aurora Green
-                    yellow: Color::Rgb(235, 203, 139),  // Aurora Yellow
-                    purple: Color::Rgb(180, 142, 173),  // Aurora Purple
-                    overlay: Color::Rgb(76, 86, 106),   // Polar Night 2
-                    subtext: Color::Rgb(216, 222, 233), // Snow Storm
-                    surface: Color::Rgb(67, 76, 94),    // Polar Night 3
-                    text: Color::Rgb(236, 239, 244),    // Snow Storm 3
-                    base: Color::Rgb(46, 52, 64),       // Polar Night 0
-                },
-            )
-        }
-    }
+    theme![nord, "Nord", Some(h(0x2e3440)),
+        [h(0x88c0d0), h(0xbf616a), h(0xd08770), h(0x88c0d0), h(0xa3be8c), h(0xebcb8b),
+         h(0xb48ead), h(0x4c566a), h(0xd8dee9), h(0x434c5e), h(0xeceff4), h(0x2e3440)],
+        [search_title: h(0xa3be8c), list_match_fg: h(0xa3be8c), folder_title: h(0xebcb8b),
+         disk_title: h(0xd08770), icon_worktree: h(0xa3be8c)]
+    ];
 
-    /// Build the Tokyo Night theme.
-    pub fn tokyo_night() -> Self {
-        let cyan = Color::Rgb(125, 207, 255);
-        Self {
-            search_title: Color::Rgb(158, 206, 106),  // Green
-            list_match_fg: Color::Rgb(158, 206, 106), // Green
-            disk_title: Color::Rgb(255, 158, 100),    // Orange
-            preview_title: cyan,
-            icon_flutter: cyan,
-            icon_go: cyan,
-            icon_worktree: Color::Rgb(158, 206, 106), // Green
-            ..Self::from_palette(
-                "Tokyo Night",
-                Some(Color::Rgb(26, 27, 38)),
-                Palette {
-                    accent1: Color::Rgb(122, 162, 247), // Blue
-                    accent2: Color::Rgb(247, 118, 142), // Red
-                    warm: Color::Rgb(255, 158, 100),    // Orange
-                    cool: Color::Rgb(125, 207, 255),    // Cyan
-                    green: Color::Rgb(224, 175, 104),   // Yellow (folder)
-                    yellow: Color::Rgb(224, 175, 104),  // Yellow
-                    purple: Color::Rgb(187, 154, 247),  // Purple
-                    overlay: Color::Rgb(86, 95, 137),   // Comment
-                    subtext: Color::Rgb(169, 177, 214), // Fg
-                    surface: Color::Rgb(65, 72, 104),   // Terminal Black
-                    text: Color::Rgb(192, 202, 245),    // Terminal White
-                    base: Color::Rgb(26, 27, 38),       // Bg
-                },
-            )
-        }
-    }
+    theme![tokyo_night, "Tokyo Night", Some(h(0x1a1b26)),
+        [h(0x7aa2f7), h(0xf7768e), h(0xff9e64), h(0x7dcfff), h(0xe0af68), h(0xe0af68),
+         h(0xbb9af7), h(0x565f89), h(0xa9b1d6), h(0x414868), h(0xc0caf5), h(0x1a1b26)],
+        [search_title: h(0x9ece6a), list_match_fg: h(0x9ece6a), disk_title: h(0xff9e64),
+         preview_title: h(0x7dcfff), icon_flutter: h(0x7dcfff), icon_go: h(0x7dcfff),
+         icon_worktree: h(0x9ece6a)]
+    ];
 
-    /// Build the One Dark Pro theme.
-    pub fn one_dark_pro() -> Self {
-        let cyan = Color::Rgb(86, 182, 194);
-        Self {
-            preview_title: cyan,
-            icon_flutter: cyan,
-            icon_go: cyan,
-            ..Self::from_palette(
-                "One Dark Pro",
-                Some(Color::Rgb(40, 44, 52)),
-                Palette {
-                    accent1: Color::Rgb(97, 175, 239),  // Blue
-                    accent2: Color::Rgb(224, 108, 117), // Red
-                    warm: Color::Rgb(209, 154, 102),    // Orange
-                    cool: Color::Rgb(86, 182, 194),     // Cyan
-                    green: Color::Rgb(152, 195, 121),   // Green
-                    yellow: Color::Rgb(229, 192, 123),  // Yellow
-                    purple: Color::Rgb(198, 120, 221),  // Purple
-                    overlay: Color::Rgb(92, 99, 112),   // Comment
-                    subtext: Color::Rgb(171, 178, 191), // Fg
-                    surface: Color::Rgb(62, 68, 81),    // Selection
-                    text: Color::Rgb(220, 223, 228),    // Bright Fg
-                    base: Color::Rgb(40, 44, 52),       // Bg
-                },
-            )
-        }
-    }
+    theme![one_dark_pro, "One Dark Pro", Some(h(0x282c34)),
+        [h(0x61afef), h(0xe06c75), h(0xd19a66), h(0x56b6c2), h(0x98c379), h(0xe5c07b),
+         h(0xc678dd), h(0x5c6370), h(0xabb2bf), h(0x3e4451), h(0xdcdfe4), h(0x282c34)],
+        [preview_title: h(0x56b6c2), icon_flutter: h(0x56b6c2), icon_go: h(0x56b6c2)]
+    ];
 
-    /// Build the Everforest theme.
-    pub fn everforest() -> Self {
-        Self::from_palette(
-            "Everforest",
-            Some(Color::Rgb(45, 51, 48)),
-            Palette {
-                accent1: Color::Rgb(127, 187, 179), // Aqua
-                accent2: Color::Rgb(230, 126, 128), // Red
-                warm: Color::Rgb(230, 152, 117),    // Orange
-                cool: Color::Rgb(127, 187, 179),    // Aqua
-                green: Color::Rgb(167, 192, 128),   // Green
-                yellow: Color::Rgb(219, 188, 127),  // Yellow
-                purple: Color::Rgb(214, 153, 182),  // Purple
-                overlay: Color::Rgb(127, 132, 120), // Grey
-                subtext: Color::Rgb(211, 198, 170), // Fg
-                surface: Color::Rgb(80, 88, 77),    // Bg Visual
-                text: Color::Rgb(211, 198, 170),    // Fg
-                base: Color::Rgb(45, 51, 48),       // Bg
-            },
-        )
-    }
+    theme![
+        everforest,
+        "Everforest",
+        Some(h(0x2d3330)),
+        [
+            h(0x7fbbb3),
+            h(0xe67e80),
+            h(0xe69875),
+            h(0x7fbbb3),
+            h(0xa7c080),
+            h(0xdbbc7f),
+            h(0xd699b6),
+            h(0x7f8478),
+            h(0xd3c6aa),
+            h(0x50584d),
+            h(0xd3c6aa),
+            h(0x2d3330)
+        ],
+        []
+    ];
 
-    /// Build the SynthWave '84 theme.
-    pub fn synthwave_84() -> Self {
-        Self {
-            search_title: Color::Rgb(255, 203, 107), // Yellow (not orange)
-            list_match_fg: Color::Rgb(255, 203, 107), // Yellow (not orange)
-            legends_title: Color::Rgb(254, 78, 174), // Hot Pink
-            popup_text: Color::Rgb(254, 78, 174),    // Hot Pink
-            icon_rust: Color::Rgb(255, 140, 66),     // Orange (unique)
-            icon_gitmodules: Color::Rgb(254, 78, 174), // Hot Pink
-            ..Self::from_palette(
-                "SynthWave '84",
-                Some(Color::Rgb(38, 29, 53)),
-                Palette {
-                    accent1: Color::Rgb(54, 244, 244),  // Cyan
-                    accent2: Color::Rgb(255, 126, 185), // Pink
-                    warm: Color::Rgb(255, 140, 66),     // Orange
-                    cool: Color::Rgb(54, 244, 244),     // Cyan
-                    green: Color::Rgb(114, 241, 177),   // Green
-                    yellow: Color::Rgb(255, 203, 107),  // Yellow
-                    purple: Color::Rgb(254, 78, 174),   // Hot Pink
-                    overlay: Color::Rgb(129, 91, 164),  // Purple dim
-                    subtext: Color::Rgb(187, 186, 201), // Fg
-                    surface: Color::Rgb(57, 43, 75),    // Selection
-                    text: Color::Rgb(255, 255, 255),    // White
-                    base: Color::Rgb(38, 29, 53),       // Bg
-                },
-            )
-        }
-    }
+    theme![synthwave_84, "SynthWave '84", Some(h(0x261d35)),
+        [h(0x36f4f4), h(0xff7eb9), h(0xff8c42), h(0x36f4f4), h(0x72f1b1), h(0xffcb6b),
+         h(0xfe4eae), h(0x815ba4), h(0xbbbac9), h(0x392b4b), h(0xffffff), h(0x261d35)],
+        [search_title: h(0xffcb6b), list_match_fg: h(0xffcb6b), legends_title: h(0xfe4eae),
+         popup_text: h(0xfe4eae), icon_rust: h(0xff8c42), icon_gitmodules: h(0xfe4eae)]
+    ];
 
-    /// Build the OLED True Black theme.
-    pub fn oled_true_black() -> Self {
-        Self {
-            helpers_colors: Color::Rgb(100, 100, 100), // Grey (different from overlay)
-            icon_rust: Color::Rgb(255, 120, 50),       // Bright Orange
-            icon_mise: Color::Rgb(255, 180, 0),        // Orange (different from warm)
-            ..Self::from_palette(
-                "OLED True Black",
-                Some(Color::Rgb(0, 0, 0)),
-                Palette {
-                    accent1: Color::Rgb(0, 200, 255),   // Bright Cyan
-                    accent2: Color::Rgb(255, 80, 100),  // Bright Red
-                    warm: Color::Rgb(255, 180, 0),      // Orange
-                    cool: Color::Rgb(0, 200, 255),      // Bright Cyan
-                    green: Color::Rgb(0, 230, 130),     // Bright Green
-                    yellow: Color::Rgb(255, 220, 0),    // Yellow
-                    purple: Color::Rgb(200, 100, 255),  // Purple
-                    overlay: Color::Rgb(60, 60, 60),    // Dark Grey
-                    subtext: Color::Rgb(180, 180, 180), // Light Grey
-                    surface: Color::Rgb(30, 30, 30),    // Near Black
-                    text: Color::Rgb(255, 255, 255),    // White
-                    base: Color::Rgb(0, 0, 0),          // True Black
-                },
-            )
-        }
-    }
+    theme![oled_true_black, "OLED True Black", Some(h(0x000000)),
+        [h(0x00c8ff), h(0xff5064), h(0xffb400), h(0x00c8ff), h(0x00e682), h(0xffdc00),
+         h(0xc864ff), h(0x3c3c3c), h(0xb4b4b4), h(0x1e1e1e), h(0xffffff), h(0x000000)],
+        [helpers_colors: h(0x646464), icon_rust: h(0xff7832), icon_mise: h(0xffb400)]
+    ];
 
-    /// Build the Silver Gray theme.
-    pub fn silver_gray() -> Self {
-        Self {
-            preview_title: Color::Rgb(176, 196, 222), // Light Steel Blue
-            icon_rust: Color::Rgb(210, 105, 30),      // Chocolate
-            icon_go: Color::Rgb(176, 196, 222),       // Light Steel Blue
-            ..Self::from_palette(
-                "Silver Gray",
-                Some(Color::Rgb(47, 47, 47)),
-                Palette {
-                    accent1: Color::Rgb(100, 149, 237), // Cornflower Blue
-                    accent2: Color::Rgb(205, 92, 92),   // Indian Red
-                    warm: Color::Rgb(218, 165, 32),     // Goldenrod
-                    cool: Color::Rgb(176, 196, 222),    // Light Steel Blue
-                    green: Color::Rgb(144, 238, 144),   // Light Green
-                    yellow: Color::Rgb(240, 230, 140),  // Khaki
-                    purple: Color::Rgb(186, 85, 211),   // Medium Orchid
-                    overlay: Color::Rgb(128, 128, 128), // Gray
-                    subtext: Color::Rgb(192, 192, 192), // Silver
-                    surface: Color::Rgb(70, 70, 70),    // Dark Gray
-                    text: Color::Rgb(245, 245, 245),    // White Smoke
-                    base: Color::Rgb(47, 47, 47),       // Dark Bg
-                },
-            )
-        }
-    }
+    theme![silver_gray, "Silver Gray", Some(h(0x2f2f2f)),
+        [h(0x6495ed), h(0xcd5c5c), h(0xdaa520), h(0xb0c4de), h(0x90ee90), h(0xf0e68c),
+         h(0xba55d3), h(0x808080), h(0xc0c0c0), h(0x464646), h(0xf5f5f5), h(0x2f2f2f)],
+        [preview_title: h(0xb0c4de), icon_rust: h(0xd2691e), icon_go: h(0xb0c4de)]
+    ];
 
-    /// Build the Black & White theme.
-    pub fn black_and_white() -> Self {
-        Self {
-            icon_mise: Color::Gray,
-            icon_gitmodules: Color::Gray,
-            popup_text: Color::White,
-            list_highlight_bg: Color::White,
-            list_highlight_fg: Color::Gray,
-            list_selected_fg: Color::Black,
-            ..Self::from_palette(
-                "Black & White",
-                Some(Color::Black),
-                Palette {
-                    accent1: Color::White,
-                    accent2: Color::White,
-                    warm: Color::White,
-                    cool: Color::White,
-                    green: Color::White,
-                    yellow: Color::White,
-                    purple: Color::White,
-                    overlay: Color::Gray,
-                    subtext: Color::Gray,
-                    surface: Color::White,
-                    text: Color::White,
-                    base: Color::Black,
-                },
-            )
-        }
-    }
+    theme![black_and_white, "Black & White", Some(Color::Black),
+        [Color::White, Color::White, Color::White, Color::White, Color::White, Color::White,
+         Color::White, Color::Gray, Color::Gray, Color::White, Color::White, Color::Black],
+        [icon_mise: Color::Gray, icon_gitmodules: Color::Gray, popup_text: Color::White,
+         list_highlight_bg: Color::White, list_highlight_fg: Color::Gray,
+         list_selected_fg: Color::Black]
+    ];
 
-    /// Build the Matrix theme.
-    pub fn matrix() -> Self {
-        let bright = Color::Rgb(0, 255, 65);
-        let dark = Color::Rgb(0, 100, 30);
-        let muted = Color::Rgb(0, 150, 40);
-        let darker = Color::Rgb(0, 200, 50);
-        Self {
-            helpers_colors: Color::Rgb(0, 150, 40), // Muted green
-            popup_text: Color::Rgb(0, 255, 65),     // Bright green
-            icon_maven: Color::Rgb(0, 220, 55),
-            icon_flutter: Color::Rgb(0, 200, 50), // Darker green
-            icon_go: Color::Rgb(0, 180, 45),
-            icon_mise: Color::Rgb(0, 150, 40), // Muted green
-            icon_worktree: darker,
-            icon_worktree_lock: Color::Rgb(0, 120, 35),
-            icon_gitmodules: Color::Rgb(0, 180, 45),
-            icon_folder: Color::Rgb(0, 220, 55),
-            ..Self::from_palette(
-                "Matrix",
-                Some(Color::Rgb(0, 10, 0)),
-                Palette {
-                    accent1: bright,
-                    accent2: darker,
-                    warm: bright,
-                    cool: Color::Rgb(0, 180, 45),
-                    green: bright,
-                    yellow: bright,
-                    purple: darker,
-                    overlay: dark,
-                    subtext: muted,
-                    surface: Color::Rgb(0, 80, 25),
-                    text: bright,
-                    base: Color::Rgb(0, 10, 0),
-                },
-            )
-        }
-    }
+    theme![matrix, "Matrix", Some(h(0x000a00)),
+        [h(0x00ff41), h(0x00c832), h(0x00ff41), h(0x00b42d), h(0x00ff41), h(0x00ff41),
+         h(0x00c832), h(0x00641e), h(0x009628), h(0x005019), h(0x00ff41), h(0x000a00)],
+        [helpers_colors: h(0x009628), popup_text: h(0x00ff41), icon_maven: h(0x00dc37),
+         icon_flutter: h(0x00c832), icon_go: h(0x00b42d), icon_mise: h(0x009628),
+         icon_worktree: h(0x00c832), icon_worktree_lock: h(0x007823),
+         icon_gitmodules: h(0x00b42d), icon_folder: h(0x00dc37)]
+    ];
 
-    /// Build the Tron theme.
-    pub fn tron() -> Self {
-        let cyan = Color::Rgb(0, 255, 255);
-        let orange = Color::Rgb(255, 150, 0);
-        let dk_cyan = Color::Rgb(0, 150, 180);
-        Self {
-            search_title: cyan,
-            list_match_fg: cyan,
-            folder_title: cyan,
-            legends_title: Color::Rgb(0, 200, 220),
-            popup_text: cyan,
-            icon_maven: Color::Rgb(255, 100, 0),
-            icon_go: Color::Rgb(0, 220, 230),
-            icon_python: Color::Rgb(255, 200, 0),
-            icon_worktree: cyan,
-            icon_worktree_lock: dk_cyan,
-            icon_gitmodules: Color::Rgb(0, 200, 220),
-            icon_folder: cyan,
-            ..Self::from_palette(
-                "Tron",
-                Some(Color::Rgb(0, 10, 15)),
-                Palette {
-                    accent1: cyan,
-                    accent2: orange,
-                    warm: orange,
-                    cool: Color::Rgb(0, 220, 230),
-                    green: cyan,
-                    yellow: orange,
-                    purple: Color::Rgb(0, 200, 220),
-                    overlay: dk_cyan,
-                    subtext: Color::Rgb(0, 180, 200),
-                    surface: Color::Rgb(0, 80, 100),
-                    text: cyan,
-                    base: Color::Rgb(0, 10, 15),
-                },
-            )
-        }
-    }
+    theme![tron, "Tron", Some(h(0x000a0f)),
+        [h(0x00ffff), h(0xff9600), h(0xff9600), h(0x00dce6), h(0x00ffff), h(0xff9600),
+         h(0x00c8dc), h(0x0096b4), h(0x00b4c8), h(0x005064), h(0x00ffff), h(0x000a0f)],
+        [search_title: h(0x00ffff), list_match_fg: h(0x00ffff), folder_title: h(0x00ffff),
+         legends_title: h(0x00c8dc), popup_text: h(0x00ffff), icon_maven: h(0xff6400),
+         icon_go: h(0x00dce6), icon_python: h(0xffc800), icon_worktree: h(0x00ffff),
+         icon_worktree_lock: h(0x0096b4), icon_gitmodules: h(0x00c8dc), icon_folder: h(0x00ffff)]
+    ];
 
-    /// Build the Monokai Pro theme.
-    pub fn monokai_pro() -> Self {
-        Self {
-            title_try: Color::Rgb(250, 250, 250),
-            title_rs: Color::Rgb(250, 250, 250),
-            search_title: Color::Rgb(252, 196, 7),
-            list_match_fg: Color::Rgb(252, 196, 7),
-            folder_title: Color::Rgb(166, 226, 45),
-            disk_title: Color::Rgb(253, 151, 39),
-            preview_title: Color::Rgb(102, 217, 240),
-            legends_title: Color::Rgb(189, 147, 250),
-            popup_text: Color::Rgb(249, 38, 114),
-            icon_rust: Color::Rgb(230, 100, 50),
-            icon_maven: Color::Rgb(255, 150, 50),
-            icon_flutter: Color::Rgb(2, 123, 222),
-            icon_go: Color::Rgb(0, 173, 216),
-            icon_python: Color::Rgb(255, 220, 80),
-            icon_mise: Color::Rgb(252, 196, 7),
-            icon_worktree: Color::Rgb(166, 226, 45),
-            icon_worktree_lock: Color::Rgb(166, 173, 200),
-            icon_gitmodules: Color::Rgb(189, 147, 250),
-            icon_git: Color::Rgb(249, 38, 114),
-            icon_folder: Color::Rgb(166, 226, 45),
-            icon_file: Color::Rgb(166, 173, 200),
-            name: "Monokai Pro".to_string(),
-            background: Some(Color::Rgb(39, 40, 34)),
-            search_border: Color::Rgb(74, 73, 68),
-            folder_border: Color::Rgb(74, 73, 68),
-            disk_border: Color::Rgb(74, 73, 68),
-            preview_border: Color::Rgb(74, 73, 68),
-            legends_border: Color::Rgb(74, 73, 68),
-            list_date: Color::Rgb(166, 173, 200),
-            list_highlight_bg: Color::Rgb(60, 58, 50),
-            list_highlight_fg: Color::Rgb(250, 250, 250),
-            list_selected_fg: Color::Rgb(250, 250, 250),
-            helpers_colors: Color::Rgb(117, 113, 106),
-            status_message: Color::Rgb(253, 151, 39),
-            popup_bg: Color::Rgb(50, 50, 42),
-        }
-    }
+    theme![monokai_pro, "Monokai Pro", Some(h(0x272822)),
+        [h(0xfafafa), h(0xfafafa), h(0xe66432), h(0x00add8), h(0xa6e22d), h(0xfd9727),
+         h(0xbd93fa), h(0x4a4944), h(0xa6adc8), h(0x3c3a32), h(0xfafafa), h(0x32322a)],
+        [search_title: h(0xfcc407), list_match_fg: h(0xfcc407), preview_title: h(0x66d9f0),
+         popup_text: h(0xf92672), icon_maven: h(0xff9632), icon_flutter: h(0x027bde),
+         icon_python: h(0xffdc50), icon_mise: h(0xfcc407), icon_git: h(0xf92672),
+         icon_folder: h(0xa6e22d), helpers_colors: h(0x75716a)]
+    ];
 
-    /// Build the Solarized Dark theme.
-    pub fn solarized_dark() -> Self {
-        Self {
-            search_title: Color::Rgb(133, 153, 0),
-            list_match_fg: Color::Rgb(133, 153, 0),
-            folder_title: Color::Rgb(181, 137, 0),
-            disk_title: Color::Rgb(203, 75, 22),
-            preview_title: Color::Rgb(38, 139, 210),
-            legends_title: Color::Rgb(108, 113, 196),
-            status_message: Color::Rgb(203, 75, 22),
-            icon_rust: Color::Rgb(203, 75, 22),
-            icon_maven: Color::Rgb(211, 54, 130),
-            icon_flutter: Color::Rgb(38, 139, 210),
-            icon_go: Color::Rgb(44, 160, 160),
-            icon_python: Color::Rgb(181, 137, 0),
-            icon_mise: Color::Rgb(133, 153, 0),
-            icon_worktree: Color::Rgb(133, 153, 0),
-            icon_worktree_lock: Color::Rgb(101, 123, 131),
-            icon_gitmodules: Color::Rgb(108, 113, 196),
-            icon_git: Color::Rgb(211, 54, 130),
-            icon_folder: Color::Rgb(181, 137, 0),
-            icon_file: Color::Rgb(101, 123, 131),
-            ..Self::from_palette(
-                "Solarized Dark",
-                Some(Color::Rgb(0, 43, 54)),
-                Palette {
-                    accent1: Color::Rgb(38, 139, 210),  // Blue
-                    accent2: Color::Rgb(211, 54, 130),  // Magenta
-                    warm: Color::Rgb(203, 75, 22),      // Orange
-                    cool: Color::Rgb(44, 160, 160),     // Cyan
-                    green: Color::Rgb(133, 153, 0),     // Green
-                    yellow: Color::Rgb(181, 137, 0),    // Yellow
-                    purple: Color::Rgb(108, 113, 196),  // Violet
-                    overlay: Color::Rgb(88, 110, 117),  // Base01
-                    subtext: Color::Rgb(101, 123, 131), // Base00
-                    surface: Color::Rgb(7, 54, 66),     // Base02
-                    text: Color::Rgb(238, 232, 213),    // Base2
-                    base: Color::Rgb(0, 43, 54),        // Base03
-                },
-            )
-        }
-    }
+    theme![solarized_dark, "Solarized Dark", Some(h(0x002b36)),
+        [h(0x268bd2), h(0xd33682), h(0xcb4b16), h(0x2ca0a0), h(0x859900), h(0xb58900),
+         h(0x6c71c4), h(0x586e75), h(0x657b83), h(0x073642), h(0xeee8d5), h(0x002b36)],
+        [search_title: h(0x859900), list_match_fg: h(0x859900), folder_title: h(0xb58900),
+         disk_title: h(0xcb4b16), preview_title: h(0x268bd2), legends_title: h(0x6c71c4),
+         status_message: h(0xcb4b16), icon_rust: h(0xcb4b16), icon_maven: h(0xd33682),
+         icon_flutter: h(0x268bd2), icon_go: h(0x2ca0a0), icon_python: h(0xb58900),
+         icon_mise: h(0x859900), icon_worktree: h(0x859900), icon_worktree_lock: h(0x657b83),
+         icon_gitmodules: h(0x6c71c4), icon_git: h(0xd33682), icon_folder: h(0xb58900),
+         icon_file: h(0x657b83)]
+    ];
 
-    /// Build the Night Owl theme.
-    pub fn night_owl() -> Self {
-        let cyan = Color::Rgb(136, 192, 208);
-        Self {
-            search_title: Color::Rgb(187, 205, 136),
-            list_match_fg: Color::Rgb(187, 205, 136),
-            folder_title: Color::Rgb(229, 192, 123),
-            disk_title: Color::Rgb(209, 154, 102),
-            preview_title: cyan,
-            legends_title: Color::Rgb(198, 120, 221),
-            popup_text: Color::Rgb(255, 117, 107),
-            icon_rust: Color::Rgb(255, 117, 107),
-            icon_maven: Color::Rgb(255, 117, 107),
-            icon_flutter: cyan,
-            icon_go: cyan,
-            icon_python: Color::Rgb(229, 192, 123),
-            icon_mise: Color::Rgb(187, 205, 136),
-            icon_worktree: Color::Rgb(187, 205, 136),
-            icon_worktree_lock: Color::Rgb(130, 145, 162),
-            icon_gitmodules: Color::Rgb(198, 120, 221),
-            icon_git: Color::Rgb(255, 117, 107),
-            icon_folder: Color::Rgb(229, 192, 123),
-            icon_file: Color::Rgb(130, 145, 162),
-            ..Self::from_palette(
-                "Night Owl",
-                Some(Color::Rgb(10, 14, 30)),
-                Palette {
-                    accent1: Color::Rgb(97, 175, 239),  // Blue
-                    accent2: Color::Rgb(255, 117, 107), // Red
-                    warm: Color::Rgb(209, 154, 102),    // Orange
-                    cool: cyan,
-                    green: Color::Rgb(187, 205, 136),   // Green
-                    yellow: Color::Rgb(229, 192, 123),  // Yellow
-                    purple: Color::Rgb(198, 120, 221),  // Purple
-                    overlay: Color::Rgb(85, 104, 130),  // Comment
-                    subtext: Color::Rgb(130, 145, 162), // Foreground
-                    surface: Color::Rgb(40, 50, 80),    // Selection
-                    text: Color::Rgb(197, 214, 224),    // Foreground
-                    base: Color::Rgb(10, 14, 30),       // Background
-                },
-            )
-        }
-    }
+    theme![night_owl, "Night Owl", Some(h(0x0a0e1e)),
+        [h(0x61afef), h(0xff756b), h(0xd19a66), h(0x88c0d0), h(0xbbcd88), h(0xe5c07b),
+         h(0xc678dd), h(0x556882), h(0x8291a2), h(0x283250), h(0xc5d6e0), h(0x0a0e1e)],
+        [search_title: h(0xbbcd88), list_match_fg: h(0xbbcd88), folder_title: h(0xe5c07b),
+         disk_title: h(0xd19a66), preview_title: h(0x88c0d0), legends_title: h(0xc678dd),
+         popup_text: h(0xff756b), icon_rust: h(0xff756b), icon_maven: h(0xff756b),
+         icon_flutter: h(0x88c0d0), icon_go: h(0x88c0d0), icon_python: h(0xe5c07b),
+         icon_mise: h(0xbbcd88), icon_worktree: h(0xbbcd88), icon_worktree_lock: h(0x8291a2),
+         icon_gitmodules: h(0xc678dd), icon_git: h(0xff756b), icon_folder: h(0xe5c07b),
+         icon_file: h(0x8291a2)]
+    ];
 
-    /// Build the Gruvbox Material theme.
-    pub fn gruvbox_material() -> Self {
-        Self {
-            title_rs: Color::Rgb(251, 191, 36),
-            search_title: Color::Rgb(166, 227, 161),
-            list_match_fg: Color::Rgb(166, 227, 161),
-            folder_title: Color::Rgb(251, 191, 36),
-            disk_title: Color::Rgb(254, 128, 25),
-            preview_title: Color::Rgb(131, 165, 152),
-            legends_title: Color::Rgb(211, 134, 155),
-            status_message: Color::Rgb(254, 128, 25),
-            popup_text: Color::Rgb(211, 134, 155),
-            icon_rust: Color::Rgb(251, 73, 52),
-            icon_flutter: Color::Rgb(131, 165, 152),
-            icon_go: Color::Rgb(131, 165, 152),
-            icon_worktree: Color::Rgb(166, 227, 161),
-            icon_worktree_lock: Color::Rgb(168, 153, 132),
-            icon_gitmodules: Color::Rgb(211, 134, 155),
-            icon_folder: Color::Rgb(251, 191, 36),
-            ..Self::from_palette(
-                "Gruvbox Material",
-                Some(Color::Rgb(45, 40, 36)),
-                Palette {
-                    accent1: Color::Rgb(251, 73, 52),   // Red
-                    accent2: Color::Rgb(251, 191, 36),  // Yellow
-                    warm: Color::Rgb(254, 128, 25),     // Orange
-                    cool: Color::Rgb(131, 165, 152),    // Aqua
-                    green: Color::Rgb(166, 227, 161),   // Green
-                    yellow: Color::Rgb(251, 191, 36),   // Yellow
-                    purple: Color::Rgb(211, 134, 155),  // Purple
-                    overlay: Color::Rgb(168, 153, 132), // Grey
-                    subtext: Color::Rgb(146, 131, 116), // Grey
-                    surface: Color::Rgb(60, 54, 48),    // Bg2
-                    text: Color::Rgb(235, 219, 178),    // Fg
-                    base: Color::Rgb(45, 40, 36),       // Bg0
-                },
-            )
-        }
-    }
+    theme![gruvbox_material, "Gruvbox Material", Some(h(0x2d2824)),
+        [h(0xfb4934), h(0xfbbf24), h(0xfe8019), h(0x83a598), h(0xa6e3a1), h(0xfbbf24),
+         h(0xd3869b), h(0xa89984), h(0x928374), h(0x3c3630), h(0xebdbb2), h(0x2d2824)],
+        [title_rs: h(0xfbbf24), search_title: h(0xa6e3a1), list_match_fg: h(0xa6e3a1),
+         folder_title: h(0xfbbf24), disk_title: h(0xfe8019), preview_title: h(0x83a598),
+         legends_title: h(0xd3869b), status_message: h(0xfe8019), popup_text: h(0xd3869b),
+         icon_rust: h(0xfb4934), icon_flutter: h(0x83a598), icon_go: h(0x83a598),
+         icon_worktree: h(0xa6e3a1), icon_worktree_lock: h(0xa89984),
+         icon_gitmodules: h(0xd3869b), icon_folder: h(0xfbbf24)]
+    ];
 
-    /// Build the Zenburn theme.
-    pub fn zenburn() -> Self {
-        Self {
-            search_title: Color::Rgb(104, 151, 71),
-            list_match_fg: Color::Rgb(104, 151, 71),
-            folder_title: Color::Rgb(204, 145, 91),
-            disk_title: Color::Rgb(214, 114, 91),
-            preview_title: Color::Rgb(70, 130, 180),
-            legends_title: Color::Rgb(137, 123, 152),
-            status_message: Color::Rgb(214, 114, 91),
-            popup_text: Color::Rgb(214, 114, 91),
-            icon_rust: Color::Rgb(214, 114, 91),
-            icon_maven: Color::Rgb(214, 114, 91),
-            icon_flutter: Color::Rgb(70, 130, 180),
-            icon_go: Color::Rgb(70, 130, 180),
-            icon_python: Color::Rgb(204, 145, 91),
-            icon_mise: Color::Rgb(104, 151, 71),
-            icon_worktree: Color::Rgb(104, 151, 71),
-            icon_worktree_lock: Color::Rgb(136, 136, 136),
-            icon_gitmodules: Color::Rgb(137, 123, 152),
-            icon_git: Color::Rgb(214, 114, 91),
-            icon_folder: Color::Rgb(204, 145, 91),
-            icon_file: Color::Rgb(136, 136, 136),
-            ..Self::from_palette(
-                "Zenburn",
-                Some(Color::Rgb(48, 48, 48)),
-                Palette {
-                    accent1: Color::Rgb(70, 130, 180),  // Steel Blue
-                    accent2: Color::Rgb(214, 114, 91),  // Red
-                    warm: Color::Rgb(204, 145, 91),     // Orange
-                    cool: Color::Rgb(70, 130, 180),     // Steel Blue
-                    green: Color::Rgb(104, 151, 71),    // Green
-                    yellow: Color::Rgb(204, 145, 91),   // Orange
-                    purple: Color::Rgb(137, 123, 152),  // Purple
-                    overlay: Color::Rgb(100, 100, 100), // Grey
-                    subtext: Color::Rgb(136, 136, 136), // Grey
-                    surface: Color::Rgb(60, 60, 60),    // Bg2
-                    text: Color::Rgb(192, 192, 192),    // Fg
-                    base: Color::Rgb(48, 48, 48),       // Bg
-                },
-            )
-        }
-    }
+    theme![zenburn, "Zenburn", Some(h(0x303030)),
+        [h(0x4682b4), h(0xd6725b), h(0xcc915b), h(0x4682b4), h(0x689747), h(0xcc915b),
+         h(0x897b98), h(0x646464), h(0x888888), h(0x3c3c3c), h(0xc0c0c0), h(0x303030)],
+        [search_title: h(0x689747), list_match_fg: h(0x689747), folder_title: h(0xcc915b),
+         disk_title: h(0xd6725b), preview_title: h(0x4682b4), legends_title: h(0x897b98),
+         status_message: h(0xd6725b), popup_text: h(0xd6725b), icon_rust: h(0xd6725b),
+         icon_maven: h(0xd6725b), icon_flutter: h(0x4682b4), icon_go: h(0x4682b4),
+         icon_python: h(0xcc915b), icon_mise: h(0x689747), icon_worktree: h(0x689747),
+         icon_worktree_lock: h(0x888888), icon_gitmodules: h(0x897b98), icon_git: h(0xd6725b),
+         icon_folder: h(0xcc915b), icon_file: h(0x888888)]
+    ];
 
-    /// Build the Solarized Light theme.
-    pub fn solarized_light() -> Self {
-        Self {
-            search_title: Color::Rgb(133, 153, 0),
-            list_match_fg: Color::Rgb(133, 153, 0),
-            folder_title: Color::Rgb(181, 137, 0),
-            disk_title: Color::Rgb(203, 75, 22),
-            preview_title: Color::Rgb(38, 139, 210),
-            legends_title: Color::Rgb(108, 113, 196),
-            status_message: Color::Rgb(203, 75, 22),
-            icon_rust: Color::Rgb(203, 75, 22),
-            icon_maven: Color::Rgb(211, 54, 130),
-            icon_flutter: Color::Rgb(38, 139, 210),
-            icon_go: Color::Rgb(44, 160, 160),
-            icon_python: Color::Rgb(181, 137, 0),
-            icon_mise: Color::Rgb(133, 153, 0),
-            icon_worktree: Color::Rgb(133, 153, 0),
-            icon_worktree_lock: Color::Rgb(101, 123, 131),
-            icon_gitmodules: Color::Rgb(108, 113, 196),
-            icon_git: Color::Rgb(211, 54, 130),
-            icon_folder: Color::Rgb(181, 137, 0),
-            icon_file: Color::Rgb(101, 123, 131),
-            ..Self::from_palette(
-                "Solarized Light",
-                Some(Color::Rgb(253, 246, 227)),
-                Palette {
-                    accent1: Color::Rgb(38, 139, 210),  // Blue
-                    accent2: Color::Rgb(211, 54, 130),  // Magenta
-                    warm: Color::Rgb(203, 75, 22),      // Orange
-                    cool: Color::Rgb(44, 160, 160),     // Cyan
-                    green: Color::Rgb(133, 153, 0),     // Green
-                    yellow: Color::Rgb(181, 137, 0),    // Yellow
-                    purple: Color::Rgb(108, 113, 196),  // Violet
-                    overlay: Color::Rgb(147, 147, 147), // Base1
-                    subtext: Color::Rgb(101, 123, 131), // Base00
-                    surface: Color::Rgb(238, 232, 213), // Base2
-                    text: Color::Rgb(7, 54, 66),        // Base03
-                    base: Color::Rgb(253, 246, 227),    // Base3
-                },
-            )
-        }
-    }
+    theme![solarized_light, "Solarized Light", Some(h(0xfdf6e3)),
+        [h(0x268bd2), h(0xd33682), h(0xcb4b16), h(0x2ca0a0), h(0x859900), h(0xb58900),
+         h(0x6c71c4), h(0x939393), h(0x657b83), h(0xeee8d5), h(0x073642), h(0xfdf6e3)],
+        [search_title: h(0x859900), list_match_fg: h(0x859900), folder_title: h(0xb58900),
+         disk_title: h(0xcb4b16), preview_title: h(0x268bd2), legends_title: h(0x6c71c4),
+         status_message: h(0xcb4b16), icon_rust: h(0xcb4b16), icon_maven: h(0xd33682),
+         icon_flutter: h(0x268bd2), icon_go: h(0x2ca0a0), icon_python: h(0xb58900),
+         icon_mise: h(0x859900), icon_worktree: h(0x859900), icon_worktree_lock: h(0x657b83),
+         icon_gitmodules: h(0x6c71c4), icon_git: h(0xd33682), icon_folder: h(0xb58900),
+         icon_file: h(0x657b83)]
+    ];
 
-    /// Build the Monokai Pro Light theme.
-    pub fn monokai_pro_light() -> Self {
-        Self {
-            title_try: Color::Rgb(50, 50, 40),
-            title_rs: Color::Rgb(50, 50, 40),
-            search_title: Color::Rgb(180, 120, 10),
-            list_match_fg: Color::Rgb(180, 120, 10),
-            folder_title: Color::Rgb(100, 150, 30),
-            disk_title: Color::Rgb(200, 100, 20),
-            preview_title: Color::Rgb(20, 120, 180),
-            legends_title: Color::Rgb(130, 90, 180),
-            popup_text: Color::Rgb(180, 20, 80),
-            icon_rust: Color::Rgb(200, 80, 40),
-            icon_maven: Color::Rgb(200, 120, 40),
-            icon_flutter: Color::Rgb(2, 100, 180),
-            icon_go: Color::Rgb(0, 140, 180),
-            icon_python: Color::Rgb(180, 160, 60),
-            icon_mise: Color::Rgb(180, 120, 10),
-            icon_worktree: Color::Rgb(100, 150, 30),
-            icon_worktree_lock: Color::Rgb(100, 100, 90),
-            icon_gitmodules: Color::Rgb(130, 90, 180),
-            icon_git: Color::Rgb(180, 20, 80),
-            icon_folder: Color::Rgb(100, 150, 30),
-            icon_file: Color::Rgb(100, 100, 90),
-            name: "Monokai Pro Light".to_string(),
-            background: Some(Color::Rgb(250, 250, 240)),
-            search_border: Color::Rgb(180, 175, 165),
-            folder_border: Color::Rgb(180, 175, 165),
-            disk_border: Color::Rgb(180, 175, 165),
-            preview_border: Color::Rgb(180, 175, 165),
-            legends_border: Color::Rgb(180, 175, 165),
-            list_date: Color::Rgb(100, 100, 90),
-            list_highlight_bg: Color::Rgb(230, 225, 210),
-            list_highlight_fg: Color::Rgb(50, 50, 40),
-            list_selected_fg: Color::Rgb(50, 50, 40),
-            helpers_colors: Color::Rgb(140, 140, 130),
-            status_message: Color::Rgb(200, 100, 20),
-            popup_bg: Color::Rgb(245, 245, 235),
-        }
-    }
+    theme![monokai_pro_light, "Monokai Pro Light", Some(h(0xfafaf0)),
+        [h(0x323228), h(0x323228), h(0xc85028), h(0x008cb4), h(0x64961e), h(0xc86414),
+         h(0x825ab4), h(0xb4afa5), h(0x64645a), h(0xe6e1d2), h(0x323228), h(0xf5f5eb)],
+        [search_title: h(0xb4780a), list_match_fg: h(0xb4780a), preview_title: h(0x1478b4),
+         popup_text: h(0xb41450), icon_maven: h(0xc87828), icon_flutter: h(0x0264b4),
+         icon_python: h(0xb4a03c), icon_mise: h(0xb4780a), icon_git: h(0xb41450),
+         icon_folder: h(0x64961e), helpers_colors: h(0x8c8c82)]
+    ];
 
-    /// Build the Light Owl theme.
-    pub fn light_owl() -> Self {
-        let cyan = Color::Rgb(70, 150, 180);
-        Self {
-            search_title: Color::Rgb(120, 140, 60),
-            list_match_fg: Color::Rgb(120, 140, 60),
-            folder_title: Color::Rgb(170, 150, 80),
-            disk_title: Color::Rgb(180, 110, 70),
-            preview_title: cyan,
-            legends_title: Color::Rgb(140, 80, 170),
-            popup_text: Color::Rgb(200, 60, 50),
-            icon_rust: Color::Rgb(200, 60, 50),
-            icon_maven: Color::Rgb(200, 60, 50),
-            icon_flutter: cyan,
-            icon_go: cyan,
-            icon_python: Color::Rgb(170, 150, 80),
-            icon_mise: Color::Rgb(120, 140, 60),
-            icon_worktree: Color::Rgb(120, 140, 60),
-            icon_worktree_lock: Color::Rgb(100, 110, 120),
-            icon_gitmodules: Color::Rgb(140, 80, 170),
-            icon_git: Color::Rgb(200, 60, 50),
-            icon_folder: Color::Rgb(170, 150, 80),
-            icon_file: Color::Rgb(100, 110, 120),
-            ..Self::from_palette(
-                "Light Owl",
-                Some(Color::Rgb(250, 250, 245)),
-                Palette {
-                    accent1: Color::Rgb(60, 130, 200), // Blue
-                    accent2: Color::Rgb(200, 60, 50),  // Red
-                    warm: Color::Rgb(180, 110, 70),    // Orange
-                    cool: cyan,
-                    green: Color::Rgb(120, 140, 60),    // Green
-                    yellow: Color::Rgb(170, 150, 80),   // Yellow
-                    purple: Color::Rgb(140, 80, 170),   // Purple
-                    overlay: Color::Rgb(160, 170, 180), // Comment
-                    subtext: Color::Rgb(100, 110, 120), // Foreground
-                    surface: Color::Rgb(220, 225, 235), // Selection
-                    text: Color::Rgb(40, 50, 60),       // Foreground
-                    base: Color::Rgb(250, 250, 245),    // Background
-                },
-            )
-        }
-    }
+    theme![light_owl, "Light Owl", Some(h(0xfafaf5)),
+        [h(0x3c82c8), h(0xc83c32), h(0xb46e46), h(0x4696b4), h(0x788c3c), h(0xaa9650),
+         h(0x8c50aa), h(0xa0aab4), h(0x646e78), h(0xdce1eb), h(0x28323c), h(0xfafaf5)],
+        [search_title: h(0x788c3c), list_match_fg: h(0x788c3c), folder_title: h(0xaa9650),
+         disk_title: h(0xb46e46), preview_title: h(0x4696b4), legends_title: h(0x8c50aa),
+         popup_text: h(0xc83c32), icon_rust: h(0xc83c32), icon_maven: h(0xc83c32),
+         icon_flutter: h(0x4696b4), icon_go: h(0x4696b4), icon_python: h(0xaa9650),
+         icon_mise: h(0x788c3c), icon_worktree: h(0x788c3c), icon_worktree_lock: h(0x646e78),
+         icon_gitmodules: h(0x8c50aa), icon_git: h(0xc83c32), icon_folder: h(0xaa9650),
+         icon_file: h(0x646e78)]
+    ];
 
-    /// Build the Cyberpunk theme.
-    pub fn cyberpunk() -> Self {
-        let neon_pink = Color::Rgb(255, 0, 128);
-        let neon_blue = Color::Rgb(0, 255, 255);
-        let neon_purple = Color::Rgb(191, 0, 255);
-        let neon_yellow = Color::Rgb(255, 255, 0);
-        Self {
-            title_try: neon_blue,
-            title_rs: neon_pink,
-            search_title: neon_yellow,
-            list_match_fg: neon_yellow,
-            folder_title: neon_purple,
-            disk_title: neon_pink,
-            preview_title: neon_blue,
-            legends_title: neon_purple,
-            status_message: neon_pink,
-            popup_text: neon_pink,
-            icon_rust: neon_pink,
-            icon_maven: neon_blue,
-            icon_flutter: neon_blue,
-            icon_go: neon_blue,
-            icon_python: neon_yellow,
-            icon_mise: neon_yellow,
-            icon_worktree: neon_purple,
-            icon_worktree_lock: Color::Rgb(128, 128, 128),
-            icon_gitmodules: neon_purple,
-            icon_git: neon_pink,
-            icon_folder: neon_purple,
-            icon_file: Color::Rgb(180, 180, 180),
-            ..Self::from_palette(
-                "Cyberpunk",
-                Some(Color::Rgb(15, 15, 25)),
-                Palette {
-                    accent1: neon_blue,
-                    accent2: neon_pink,
-                    warm: neon_yellow,
-                    cool: neon_blue,
-                    green: Color::Rgb(0, 255, 128),
-                    yellow: neon_yellow,
-                    purple: neon_purple,
-                    overlay: Color::Rgb(70, 70, 90),
-                    subtext: Color::Rgb(150, 150, 170),
-                    surface: Color::Rgb(40, 40, 60),
-                    text: Color::Rgb(240, 240, 245),
-                    base: Color::Rgb(15, 15, 25),
-                },
-            )
-        }
-    }
+    theme![cyberpunk, "Cyberpunk", Some(h(0x0f0f19)),
+        [h(0x00ffff), h(0xff0080), h(0xffff00), h(0x00ffff), h(0x00ff80), h(0xffff00),
+         h(0xbf00ff), h(0x46465a), h(0x9696aa), h(0x28283c), h(0xf0f0f5), h(0x0f0f19)],
+        [title_try: h(0x00ffff), title_rs: h(0xff0080), search_title: h(0xffff00),
+         list_match_fg: h(0xffff00), folder_title: h(0xbf00ff), disk_title: h(0xff0080),
+         preview_title: h(0x00ffff), legends_title: h(0xbf00ff), status_message: h(0xff0080),
+         popup_text: h(0xff0080), icon_rust: h(0xff0080), icon_maven: h(0x00ffff),
+         icon_flutter: h(0x00ffff), icon_go: h(0x00ffff), icon_python: h(0xffff00),
+         icon_mise: h(0xffff00), icon_worktree: h(0xbf00ff), icon_worktree_lock: h(0x808080),
+         icon_gitmodules: h(0xbf00ff), icon_git: h(0xff0080), icon_folder: h(0xbf00ff),
+         icon_file: h(0xb4b4b4)]
+    ];
 
-    /// Build the Paper theme.
-    pub fn paper() -> Self {
-        Self {
-            title_try: Color::Rgb(0, 0, 0),
-            title_rs: Color::Rgb(0, 0, 0),
-            search_title: Color::Rgb(70, 100, 160),
-            list_match_fg: Color::Rgb(70, 100, 160),
-            folder_title: Color::Rgb(50, 100, 50),
-            disk_title: Color::Rgb(150, 100, 50),
-            preview_title: Color::Rgb(80, 80, 80),
-            legends_title: Color::Rgb(100, 50, 100),
-            popup_text: Color::Rgb(0, 0, 0),
-            icon_rust: Color::Rgb(150, 50, 50),
-            icon_maven: Color::Rgb(100, 50, 50),
-            icon_flutter: Color::Rgb(50, 80, 150),
-            icon_go: Color::Rgb(50, 100, 120),
-            icon_python: Color::Rgb(50, 80, 120),
-            icon_mise: Color::Rgb(70, 100, 160),
-            icon_worktree: Color::Rgb(50, 100, 50),
-            icon_worktree_lock: Color::Rgb(120, 120, 120),
-            icon_gitmodules: Color::Rgb(100, 50, 100),
-            icon_git: Color::Rgb(0, 0, 0),
-            icon_folder: Color::Rgb(50, 100, 50),
-            icon_file: Color::Rgb(80, 80, 80),
-            ..Self::from_palette(
-                "Paper",
-                Some(Color::Rgb(250, 248, 245)),
-                Palette {
-                    accent1: Color::Rgb(50, 80, 150),   // Blue
-                    accent2: Color::Rgb(0, 0, 0),       // Black
-                    warm: Color::Rgb(150, 100, 50),     // Brown
-                    cool: Color::Rgb(50, 100, 120),     // Teal
-                    green: Color::Rgb(50, 100, 50),     // Green
-                    yellow: Color::Rgb(150, 100, 50),   // Brown
-                    purple: Color::Rgb(100, 50, 100),   // Purple
-                    overlay: Color::Rgb(180, 180, 180), // Grey
-                    subtext: Color::Rgb(80, 80, 80),    // Grey
-                    surface: Color::Rgb(235, 230, 220), // Cream
-                    text: Color::Rgb(30, 30, 30),       // Dark
-                    base: Color::Rgb(250, 248, 245),    // Paper
-                },
-            )
-        }
-    }
+    theme![paper, "Paper", Some(h(0xfaf8f5)),
+        [h(0x325096), h(0x000000), h(0x966432), h(0x326478), h(0x326432), h(0x966432),
+         h(0x643264), h(0xb4b4b4), h(0x505050), h(0xebe6dc), h(0x1e1e1e), h(0xfaf8f5)],
+        [title_try: h(0x000000), title_rs: h(0x000000), search_title: h(0x4664a0),
+         list_match_fg: h(0x4664a0), folder_title: h(0x326432), disk_title: h(0x966432),
+         preview_title: h(0x505050), legends_title: h(0x643264), popup_text: h(0x000000),
+         icon_rust: h(0x963232), icon_maven: h(0x643232), icon_flutter: h(0x325096),
+         icon_go: h(0x326478), icon_python: h(0x325078), icon_mise: h(0x4664a0),
+         icon_worktree: h(0x326432), icon_worktree_lock: h(0x787878),
+         icon_gitmodules: h(0x643264), icon_git: h(0x000000), icon_folder: h(0x326432),
+         icon_file: h(0x505050)]
+    ];
 
-    /// Build the Hacker theme.
-    pub fn hacker() -> Self {
-        let bright = Color::Rgb(0, 255, 65);
-        let dark = Color::Rgb(0, 80, 20);
-        Self {
-            title_try: bright,
-            title_rs: bright,
-            search_title: bright,
-            list_match_fg: bright,
-            folder_title: bright,
-            disk_title: bright,
-            preview_title: bright,
-            legends_title: bright,
-            status_message: bright,
-            popup_text: bright,
-            icon_rust: bright,
-            icon_maven: bright,
-            icon_flutter: bright,
-            icon_go: bright,
-            icon_python: bright,
-            icon_mise: bright,
-            icon_worktree: bright,
-            icon_worktree_lock: Color::Rgb(0, 150, 40),
-            icon_gitmodules: bright,
-            icon_git: bright,
-            icon_folder: bright,
-            icon_file: bright,
-            ..Self::from_palette(
-                "Hacker",
-                Some(Color::Rgb(0, 10, 0)),
-                Palette {
-                    accent1: bright,
-                    accent2: bright,
-                    warm: bright,
-                    cool: bright,
-                    green: bright,
-                    yellow: bright,
-                    purple: bright,
-                    overlay: dark,
-                    subtext: Color::Rgb(0, 150, 40),
-                    surface: Color::Rgb(0, 40, 10),
-                    text: bright,
-                    base: Color::Rgb(0, 10, 0),
-                },
-            )
-        }
-    }
+    theme![hacker, "Hacker", Some(h(0x000a00)),
+        [h(0x00ff41), h(0x00ff41), h(0x00ff41), h(0x00ff41), h(0x00ff41), h(0x00ff41),
+         h(0x00ff41), h(0x005014), h(0x009628), h(0x00280a), h(0x00ff41), h(0x000a00)],
+        [title_try: h(0x00ff41), title_rs: h(0x00ff41), search_title: h(0x00ff41),
+         list_match_fg: h(0x00ff41), folder_title: h(0x00ff41), disk_title: h(0x00ff41),
+         preview_title: h(0x00ff41), legends_title: h(0x00ff41), status_message: h(0x00ff41),
+         popup_text: h(0x00ff41), icon_rust: h(0x00ff41), icon_maven: h(0x00ff41),
+         icon_flutter: h(0x00ff41), icon_go: h(0x00ff41), icon_python: h(0x00ff41),
+         icon_mise: h(0x00ff41), icon_worktree: h(0x00ff41), icon_worktree_lock: h(0x009628),
+         icon_gitmodules: h(0x00ff41), icon_git: h(0x00ff41), icon_folder: h(0x00ff41),
+         icon_file: h(0x00ff41)]
+    ];
 
-    /// Build the Ubuntu theme.
-    pub fn ubuntu() -> Self {
-        Self {
-            search_title: Color::Rgb(166, 82, 33),
-            list_match_fg: Color::Rgb(166, 82, 33),
-            folder_title: Color::Rgb(165, 79, 30),
-            disk_title: Color::Rgb(206, 92, 30),
-            preview_title: Color::Rgb(84, 84, 84),
-            legends_title: Color::Rgb(136, 36, 35),
-            status_message: Color::Rgb(206, 92, 30),
-            popup_text: Color::Rgb(136, 36, 35),
-            icon_rust: Color::Rgb(206, 92, 30),
-            icon_maven: Color::Rgb(165, 79, 30),
-            icon_flutter: Color::Rgb(84, 84, 84),
-            icon_go: Color::Rgb(84, 84, 84),
-            icon_python: Color::Rgb(165, 79, 30),
-            icon_mise: Color::Rgb(166, 82, 33),
-            icon_worktree: Color::Rgb(166, 82, 33),
-            icon_worktree_lock: Color::Rgb(117, 117, 117),
-            icon_gitmodules: Color::Rgb(136, 36, 35),
-            icon_git: Color::Rgb(136, 36, 35),
-            icon_folder: Color::Rgb(165, 79, 30),
-            icon_file: Color::Rgb(117, 117, 117),
-            ..Self::from_palette(
-                "Ubuntu",
-                Some(Color::Rgb(48, 42, 42)),
-                Palette {
-                    accent1: Color::Rgb(84, 84, 84),    // Dark grey
-                    accent2: Color::Rgb(136, 36, 35),   // Dark red
-                    warm: Color::Rgb(166, 82, 33),      // Orange
-                    cool: Color::Rgb(84, 84, 84),       // Grey
-                    green: Color::Rgb(166, 82, 33),     // Orange
-                    yellow: Color::Rgb(165, 79, 30),    // Orange
-                    purple: Color::Rgb(136, 36, 35),    // Dark red
-                    overlay: Color::Rgb(117, 117, 117), // Grey
-                    subtext: Color::Rgb(117, 117, 117), // Grey
-                    surface: Color::Rgb(68, 55, 55),    // Dark brown
-                    text: Color::Rgb(250, 250, 250),    // White
-                    base: Color::Rgb(48, 42, 42),       // Dark brown
-                },
-            )
-        }
-    }
+    theme![ubuntu, "Ubuntu", Some(h(0x302a2a)),
+        [h(0x545454), h(0x882423), h(0xa65221), h(0x545454), h(0xa65221), h(0xa54f1e),
+         h(0x882423), h(0x757575), h(0x757575), h(0x443737), h(0xfafafa), h(0x302a2a)],
+        [search_title: h(0xa65221), list_match_fg: h(0xa65221), folder_title: h(0xa54f1e),
+         disk_title: h(0xce5c1e), preview_title: h(0x545454), legends_title: h(0x882423),
+         status_message: h(0xce5c1e), popup_text: h(0x882423), icon_rust: h(0xce5c1e),
+         icon_maven: h(0xa54f1e), icon_flutter: h(0x545454), icon_go: h(0x545454),
+         icon_python: h(0xa54f1e), icon_mise: h(0xa65221), icon_worktree: h(0xa65221),
+         icon_worktree_lock: h(0x757575), icon_gitmodules: h(0x882423), icon_git: h(0x882423),
+         icon_folder: h(0xa54f1e), icon_file: h(0x757575)]
+    ];
 
-    /// Build the Man Page theme.
-    pub fn man_page() -> Self {
-        Self {
-            title_try: Color::Rgb(0, 0, 0),
-            title_rs: Color::Rgb(0, 0, 0),
-            search_title: Color::Rgb(34, 139, 34),
-            list_match_fg: Color::Rgb(34, 139, 34),
-            folder_title: Color::Rgb(0, 0, 0),
-            disk_title: Color::Rgb(178, 34, 34),
-            preview_title: Color::Rgb(0, 0, 139),
-            legends_title: Color::Rgb(128, 0, 128),
-            status_message: Color::Rgb(178, 34, 34),
-            popup_text: Color::Rgb(0, 0, 0),
-            icon_rust: Color::Rgb(178, 34, 34),
-            icon_maven: Color::Rgb(0, 0, 0),
-            icon_flutter: Color::Rgb(0, 0, 139),
-            icon_go: Color::Rgb(0, 139, 139),
-            icon_python: Color::Rgb(0, 0, 0),
-            icon_mise: Color::Rgb(34, 139, 34),
-            icon_worktree: Color::Rgb(34, 139, 34),
-            icon_worktree_lock: Color::Rgb(100, 100, 100),
-            icon_gitmodules: Color::Rgb(128, 0, 128),
-            icon_git: Color::Rgb(0, 0, 0),
-            icon_folder: Color::Rgb(0, 0, 0),
-            icon_file: Color::Rgb(100, 100, 100),
-            ..Self::from_palette(
-                "Man Page",
-                Some(Color::Rgb(250, 250, 250)),
-                Palette {
-                    accent1: Color::Rgb(0, 0, 139),     // Dark Blue
-                    accent2: Color::Rgb(0, 0, 0),       // Black
-                    warm: Color::Rgb(178, 34, 34),      // Firebrick
-                    cool: Color::Rgb(0, 139, 139),      // Dark Cyan
-                    green: Color::Rgb(34, 139, 34),     // Forest Green
-                    yellow: Color::Rgb(0, 0, 0),        // Black
-                    purple: Color::Rgb(128, 0, 128),    // Purple
-                    overlay: Color::Rgb(150, 150, 150), // Grey
-                    subtext: Color::Rgb(100, 100, 100), // Grey
-                    surface: Color::Rgb(230, 230, 230), // Light Grey
-                    text: Color::Rgb(0, 0, 0),          // Black
-                    base: Color::Rgb(250, 250, 250),    // White
-                },
-            )
-        }
-    }
+    theme![man_page, "Man Page", Some(h(0xfafafa)),
+        [h(0x00008b), h(0x000000), h(0xb22222), h(0x008b8b), h(0x228b22), h(0x000000),
+         h(0x800080), h(0x969696), h(0x646464), h(0xe6e6e6), h(0x000000), h(0xfafafa)],
+        [title_try: h(0x000000), title_rs: h(0x000000), search_title: h(0x228b22),
+         list_match_fg: h(0x228b22), folder_title: h(0x000000), disk_title: h(0xb22222),
+         preview_title: h(0x00008b), legends_title: h(0x800080), status_message: h(0xb22222),
+         popup_text: h(0x000000), icon_rust: h(0xb22222), icon_maven: h(0x000000),
+         icon_flutter: h(0x00008b), icon_go: h(0x008b8b), icon_python: h(0x000000),
+         icon_mise: h(0x228b22), icon_worktree: h(0x228b22), icon_worktree_lock: h(0x646464),
+         icon_gitmodules: h(0x800080), icon_git: h(0x000000), icon_folder: h(0x000000),
+         icon_file: h(0x646464)]
+    ];
 
     /// Build a list of all available themes.
     pub fn all() -> Vec<Theme> {

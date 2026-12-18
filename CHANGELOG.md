@@ -4,6 +4,23 @@ Upstream history remains the source of truth for everything up to v1.7.17
 (`tassiovirginio/try-rs` tags). This file records only what this fork
 (`Crqptx/try-rs`) adds on top.
 
+## 1.7.20 (fork, 2026-12-18)
+
+- **Performance**: `--setup*`, `--completions` and `--setup-clear` now
+  short-circuit before loading configuration (≈5 ms / 17–20% faster per
+  invocation); integration tests run the prebuilt test binary instead of
+  `cargo run` (13.75 s → 9.88 s, −28%).
+- **Correctness**: `name_separator` is normalized to a supported separator
+  (one of ` -_.`), fixing date-prefix extraction/idempotence for arbitrary
+  values; PR URL/repo-name `.git` handling is case-insensitive; rename
+  validation rejects drive prefixes on Windows (`is_valid_folder_name`);
+  duplicate tries paths are deduped via `dedupe_paths`.
+- **Cleanup & tests**: `themes.rs` shrunk 1219 → 479 lines via palette/theme
+  macros (golden-verified byte-identical output across all 29 themes); shared
+  `test/common` tempdir helper replaces five copies; seven new seeded
+  property tests cover separators, URL casing, config round-trips, folder
+  name escapes, path dedupe, and POSIX shell quoting through real bash/sh.
+
 ## 1.7.19 (fork, 2026-12-08)
 
 - **Code-audit fixes**: multi-match selections no longer silently pick the

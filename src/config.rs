@@ -1,5 +1,5 @@
 use crate::tui::Theme;
-use crate::utils::expand_path;
+use crate::utils::{expand_path, normalize_name_separator};
 use serde::Deserialize;
 use serde::Serialize;
 use std::fs;
@@ -149,6 +149,31 @@ pub struct AppConfig {
     pub right_panel_width: Option<u16>,
 }
 
+/// Remove duplicate tries directories, preserving first-occurrence order.
+///
+/// Comparison is case-insensitive on Windows (NTFS) and ignores trailing
+/// separators and separator style (`\` vs `/`), so `TRY_PATH` repeating a
+/// config path cannot spawn duplicate tabs.
+pub fn dedupe_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen: Vec<String> = Vec::new();
+    paths
+        .into_iter()
+        .filter(|p| {
+            let normalized = p.to_string_lossy().replace(char::from(92u8), "/");
+            let mut key = normalized.trim_end_matches('/').to_string();
+            if cfg!(windows) {
+                key = key.to_lowercase();
+            }
+            if seen.contains(&key) {
+                false
+            } else {
+                seen.push(key);
+                true
+            }
+        })
+        .collect()
+}
+
 /// Load and merge all configuration sources into a single `AppConfig`.
 ///
 /// Precedence (highest first): CLI flags, environment variables (`TRY_PATH`,
@@ -223,16 +248,11 @@ pub fn load_configuration() -> AppConfig {
         }
         apply_date_prefix = config.apply_date_prefix;
         date_prefix_format = config.date_prefix_format;
-        name_separator = config.name_separator.map(|s| {
-            // An empty separator or one containing a path separator would
-            // silently break date-prefix extraction (or nest folders);
-            // fall back to "-" instead.
-            if s.is_empty() || s.chars().any(|c| c == '/' || c == char::from(92u8)) {
-                "-".to_string()
-            } else {
-                s
-            }
-        });
+        // The separator must be one character the date-prefix parser
+        // recognises; anything else (empty, multi-char, whitespace, path
+        // separators) would break date round-trips or nest folders and falls
+        // back to "-".
+        name_separator = config.name_separator.map(|s| normalize_name_separator(&s));
         transparent_background = config.transparent_background;
         show_disk = config.show_disk;
         show_preview = config.show_preview;
@@ -246,22 +266,8 @@ pub fn load_configuration() -> AppConfig {
     }
 
     // Duplicate tries dirs (e.g. TRY_PATH repeating a config path) would
-    // spawn duplicate tabs; dedupe preserving order (case-insensitive on
-    // Windows, where NTFS is).
-    let mut seen_paths: Vec<String> = Vec::new();
-    final_paths.retain(|p| {
-        let normalized = p.to_string_lossy().replace(char::from(92u8), "/");
-        let mut key = normalized.trim_end_matches('/').to_string();
-        if cfg!(windows) {
-            key = key.to_lowercase();
-        }
-        if seen_paths.contains(&key) {
-            false
-        } else {
-            seen_paths.push(key);
-            true
-        }
-    });
+    // spawn duplicate tabs; dedupe preserving order.
+    final_paths = dedupe_paths(final_paths);
 
     AppConfig {
         tries_dirs: final_paths,

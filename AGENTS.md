@@ -9,7 +9,7 @@ your shell. Owner/author: Justin... <crqptx@gmail.com> (see `Cargo.toml`).
 ## Setup commands
 
 ```bash
-cargo test                          # full suite: 244 tests (unit + integration + invariants)
+cargo test                          # full suite: 251 tests (unit + integration + invariants)
 cargo clippy --all-targets          # must stay at zero warnings (see deliberate allows below)
 cargo fmt --check                   # formatting gate (CI runs fmt + clippy -D warnings)
 cargo install --path . --force      # install THIS checkout to ~/.cargo/bin/try-rs.exe
@@ -19,7 +19,7 @@ try-rs --setup bash                 # (re)write bash integration + .bashrc sourc
 - Single test: `cargo test --test integration_test <name> -- --exact --nocapture`
   (integration tests spawn `cargo run` and real shells; slow, ~15 s full file).
 - Installed binary on this machine is built from this checkout;
-  `try-rs --version` must match `Cargo.toml` (currently 1.7.19). After any
+  `try-rs --version` must match `Cargo.toml` (currently 1.7.20). After any
   `--setup` script change, re-run the matching `try-rs --setup <shell>`.
 
 ## Code style

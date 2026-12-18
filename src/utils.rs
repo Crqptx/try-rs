@@ -220,7 +220,12 @@ pub fn parse_github_pull_request_url(url: &str) -> Option<(String, u64)> {
     let path = rest.split(['?', '#']).next()?;
     let mut parts = path.trim_end_matches('/').split('/');
     let owner = parts.next()?;
-    let repo = parts.next()?.trim_end_matches(".git");
+    let repo = parts.next()?;
+    let repo = if repo.len() >= 4 && repo[repo.len() - 4..].eq_ignore_ascii_case(".git") {
+        &repo[..repo.len() - 4]
+    } else {
+        repo
+    };
     if !parts.next()?.eq_ignore_ascii_case("pull") {
         return None;
     }
@@ -371,9 +376,43 @@ pub fn apply_name_separator(name: &str, separator: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join(separator)
 }
 
+/// Normalize a configured `name_separator` to a single character that the
+/// date-prefix parser recognises (` `, `-`, `_` or `.`).
+///
+/// The separator is placed between the date prefix and the name, and
+/// [`extract_prefix_date_with_format`] strips exactly one character from
+/// [`DATE_PREFIX_SEPARATORS`]. Any other value (empty, multi-character,
+/// whitespace-containing or a path separator) breaks date-prefix round-trips
+/// or word splitting, so it falls back to `"-"`.
+pub fn normalize_name_separator(separator: &str) -> String {
+    let mut chars = separator.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if DATE_PREFIX_SEPARATORS.contains(&c) => separator.to_string(),
+        _ => "-".to_string(),
+    }
+}
+
 /// Prepend today's date prefix to `name`, joined by `separator`.
+///
+/// The separator is normalized with [`normalize_name_separator`] so the
+/// resulting folder always parses as a dated name again.
 pub fn prefix_with_date(name: &str, format: Option<&str>, separator: &str) -> String {
+    let separator = normalize_name_separator(separator);
     format!("{}{}{}", generate_prefix_date(format), separator, name)
+}
+
+/// Whether `name` is a safe single-component folder name (rename target).
+///
+/// Rejects separators, dot segments, empty names and NUL. On Windows it also
+/// rejects drive prefixes such as `C:name`, because `PathBuf::join` would
+/// replace the tries directory with them instead of nesting inside it.
+pub fn is_valid_folder_name(name: &str) -> bool {
+    if name.is_empty() || name.contains(['/', '\\', '\0']) || name == "." || name == ".." {
+        return false;
+    }
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
 }
 
 /// Calculate the total size of a directory tree in megabytes.

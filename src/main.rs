@@ -31,7 +31,7 @@ use tui::{App, run_app};
 
 use crate::utils::{
     DEFAULT_NAME_SEPARATOR, SelectionResult, apply_name_separator, generate_prefix_date,
-    prefix_with_date,
+    normalize_name_separator, prefix_with_date,
 };
 
 /// Prints the cd/editor command to stdout for the shell wrapper to eval.
@@ -406,46 +406,10 @@ fn main() -> Result<()> {
             std::process::exit(err.exit_code());
         }
     };
-    let AppConfig {
-        tries_dirs,
-        active_tab,
-        theme,
-        editor_cmd,
-        config_path,
-        apply_date_prefix,
-        date_prefix_format,
-        name_separator,
-        transparent_background,
-        show_disk,
-        show_preview,
-        show_legend,
-        show_right_panel,
-        right_panel_width,
-    }: AppConfig = load_configuration();
-    let config_name_separator = name_separator.clone();
-    let name_separator = name_separator.unwrap_or_else(|| DEFAULT_NAME_SEPARATOR.to_string());
-
-    let resolve_visibility = |cli_show: bool, cli_hide: bool, config_show: Option<bool>| -> bool {
-        if !cli_hide {
-            false
-        } else if cli_show {
-            true
-        } else {
-            config_show.unwrap_or(true)
-        }
-    };
-
-    let show_disk = resolve_visibility(cli.show_disk, cli.hide_disk, show_disk);
-    let show_preview = resolve_visibility(cli.show_preview, cli.hide_preview, show_preview);
-    let show_legend = resolve_visibility(cli.show_legend, cli.hide_legend, show_legend);
-    let show_right_panel =
-        resolve_visibility(cli.show_right_panel, cli.hide_right_panel, show_right_panel);
-    let right_panel_width = right_panel_width.unwrap_or(25).clamp(10, 90);
-
-    // Handle output-only / config-only short-circuits before touching the
-    // tries directory. These must work in environments where HOME is not
-    // writable (e.g. the Nix build sandbox invoking `--setup-stdout` to
-    // generate shell init scripts at build time).
+    // Output/config-only short-circuits run before loading the config: they
+    // must work in environments where HOME is not writable (e.g. the Nix
+    // build sandbox invoking `--setup-stdout` at build time) and they save a
+    // config read on every `--setup`/`--completions` call.
     if let Some(shell) = cli.setup_stdout {
         print!("{}", get_shell_content(&shell));
         return Ok(());
@@ -465,6 +429,44 @@ fn main() -> Result<()> {
         clear_shell_setup()?;
         return Ok(());
     }
+
+    let AppConfig {
+        tries_dirs,
+        active_tab,
+        theme,
+        editor_cmd,
+        config_path,
+        apply_date_prefix,
+        date_prefix_format,
+        name_separator,
+        transparent_background,
+        show_disk,
+        show_preview,
+        show_legend,
+        show_right_panel,
+        right_panel_width,
+    }: AppConfig = load_configuration();
+    let config_name_separator = name_separator.clone();
+    let name_separator = normalize_name_separator(
+        &name_separator.unwrap_or_else(|| DEFAULT_NAME_SEPARATOR.to_string()),
+    );
+
+    let resolve_visibility = |cli_show: bool, cli_hide: bool, config_show: Option<bool>| -> bool {
+        if !cli_hide {
+            false
+        } else if cli_show {
+            true
+        } else {
+            config_show.unwrap_or(true)
+        }
+    };
+
+    let show_disk = resolve_visibility(cli.show_disk, cli.hide_disk, show_disk);
+    let show_preview = resolve_visibility(cli.show_preview, cli.hide_preview, show_preview);
+    let show_legend = resolve_visibility(cli.show_legend, cli.hide_legend, show_legend);
+    let show_right_panel =
+        resolve_visibility(cli.show_right_panel, cli.hide_right_panel, show_right_panel);
+    let right_panel_width = right_panel_width.unwrap_or(25).clamp(10, 90);
 
     let tries_dir = tries_dirs[active_tab].clone();
 
@@ -827,5 +829,100 @@ mod regression_tests {
             "{}",
             String::from_utf8_lossy(&output.stdout)
         );
+    }
+    /// Property: POSIX quoting is a lossless, injection-proof encoding.
+    ///
+    /// Generates paths from shell metacharacters (quotes, `$()`, backticks,
+    /// backslashes, newlines, globs, history expansion) and asks a real
+    /// `bash`/`sh` to print each quoted argument back; the bytes must match
+    /// the original path exactly and no embedded command may execute.
+    #[test]
+    fn posix_quoting_roundtrips_shell_metacharacters() {
+        use std::path::Path;
+
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let alphabet = b"ab01 '\"$`\\;|&()<>#!~*?[]{}\n\t-r";
+        let mut paths: Vec<String> = [
+            "",
+            "a'b",
+            "a b",
+            "-rf",
+            "$(touch INJECTED)",
+            "`touch INJECTED`",
+            "line1\nline2",
+            "back\\slash",
+            "'\"$`\\",
+            "!history~*?[a]{b}",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        for _ in 0..80 {
+            let len = 1 + next() as usize % 24;
+            paths.push(
+                (0..len)
+                    .map(|_| alphabet[next() as usize % alphabet.len()] as char)
+                    .collect(),
+            );
+        }
+
+        let tmp = test_tempdir("shell-quote-prop");
+        for shell in ["bash", "sh"] {
+            let mut script = String::new();
+            for path in &paths {
+                script.push_str("printf '%s\\0' ");
+                script.push_str(&quote_shell_path(Path::new(path), shell));
+                script.push('\n');
+            }
+            // Feed the script on stdin: Windows argv handling (Cygwin/MSYS
+            // bash) mangles repeated backslashes before the shell sees them,
+            // which would test the OS command line rather than our quoting.
+            let mut cmd = std::process::Command::new(shell);
+            if shell == "bash" {
+                cmd.args(["--noprofile", "--norc"]);
+            } else {
+                cmd.arg("-s");
+            }
+            let mut child = match cmd
+                .current_dir(tmp.path())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+            {
+                Ok(child) => child,
+                Err(_) => continue, // shell not installed (covered by integration tests)
+            };
+            use std::io::Write as _;
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(script.as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "{shell}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                !tmp.path().join("INJECTED").exists(),
+                "{shell}: quoted path executed an embedded command"
+            );
+            let mut got: Vec<String> = output
+                .stdout
+                .split(|b| *b == 0)
+                .map(|s| String::from_utf8(s.to_vec()).unwrap())
+                .collect();
+            assert_eq!(got.pop(), Some(String::new()), "{shell}: trailing NUL");
+            assert_eq!(got, paths, "{shell}: quoting did not round-trip");
+        }
     }
 }

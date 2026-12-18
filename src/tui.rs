@@ -542,13 +542,9 @@ impl App {
             return;
         }
 
-        // A rename target is a single folder name, never a path: separators
-        // or dot segments would escape (or nest inside) the tries dir.
-        if new_name.contains('/')
-            || new_name.contains(char::from(92u8))
-            || new_name == "."
-            || new_name == ".."
-        {
+        // A rename target is a single folder name, never a path: separators,
+        // dot segments or (on Windows) drive prefixes would escape the tries dir.
+        if !utils::is_valid_folder_name(&new_name) {
             self.status_message =
                 Some("Rename cancelled: name must not contain path separators".to_string());
             self.mode = AppMode::Normal;

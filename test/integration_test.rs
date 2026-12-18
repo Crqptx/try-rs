@@ -9,20 +9,20 @@ use std::os::unix::process::ExitStatusExt;
 
 use chrono::Local;
 
+mod common;
+use common::test_tempdir;
+
 /// Test scratch lives under `~/work/testing` (override: `TRY_RS_TEST_DIR`)
 /// so test artifacts never land in the real tries directory, and the
 /// maintained `tempfile` crate removes read-only git fixtures reliably.
-fn test_tempdir(prefix: &str) -> tempfile::TempDir {
-    let root = std::env::var_os("TRY_RS_TEST_DIR")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join("work").join("testing")))
-        .unwrap_or_else(std::env::temp_dir);
-    std::fs::create_dir_all(&root).expect("create test root");
-    tempfile::Builder::new()
-        .prefix(prefix)
-        .tempdir_in(root)
-        .expect("create test tempdir")
+/// Path to the binary under test.
+///
+/// These tests used to spawn `cargo run`, which re-stats the whole crate and
+/// takes the package lock for every single assertion. Calling the prebuilt
+/// binary directly removes Cargo from the hot path (≈100× cheaper per call)
+/// while still testing exactly what `cargo build` produced.
+fn try_rs_command() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_try-rs"))
 }
 
 fn cd_command(path: &Path) -> String {
@@ -55,9 +55,7 @@ fn path_config(path: &Path) -> String {
 
 #[test]
 fn shows_help() {
-    let p = Command::new("cargo")
-        .arg("run")
-        .arg("--")
+    let p = try_rs_command()
         .arg("--help")
         .output()
         .expect("failed to spawn process");
@@ -69,9 +67,7 @@ fn shows_help() {
 
 #[test]
 fn shows_version() {
-    let p = Command::new("cargo")
-        .arg("run")
-        .arg("--")
+    let p = try_rs_command()
         .arg("--version")
         .output()
         .expect("failed to spawn process");
@@ -91,9 +87,7 @@ fn shows_version() {
 
 #[test]
 fn invalid_shell_flag() {
-    let p = Command::new("cargo")
-        .arg("run")
-        .arg("--")
+    let p = try_rs_command()
         .arg("--shell")
         .arg("invalid_shell")
         .output()
@@ -376,9 +370,7 @@ impl Harness {
     }
 
     fn run_try(&self, args: &[&str]) -> Output {
-        Command::new("cargo")
-            .arg("run")
-            .arg("--")
+        try_rs_command()
             .args(args)
             .env("SHELL", "")
             .env_remove("TRY_PATH")
@@ -397,9 +389,7 @@ impl Harness {
     }
 
     fn run_try_with_env(&self, args: &[&str], env_key: &str, env_val: &str) -> Output {
-        Command::new("cargo")
-            .arg("run")
-            .arg("--")
+        try_rs_command()
             .args(args)
             .env_remove("TRY_PATH")
             .env("TRY_CONFIG_DIR", self.dir.path())
@@ -454,9 +444,7 @@ fn multiple_new_folders() {
 
 #[test]
 fn help_contains_expected_flags() {
-    let p = Command::new("cargo")
-        .arg("run")
-        .arg("--")
+    let p = try_rs_command()
         .arg("--help")
         .output()
         .expect("failed to spawn");
@@ -483,9 +471,7 @@ fn help_contains_expected_flags() {
 
 #[test]
 fn inline_height_requires_inline_picker() {
-    let p = Command::new("cargo")
-        .arg("run")
-        .arg("--")
+    let p = try_rs_command()
         .arg("--inline-height")
         .arg("22")
         .output()
@@ -529,9 +515,7 @@ fn config_with_editor_field() {
     let config = path_config(&dir.path().join("tries")) + "editor = \"vim\"\n";
     fs::write(dir.path().join("config.toml"), config).unwrap();
 
-    let p = Command::new("cargo")
-        .arg("run")
-        .arg("--")
+    let p = try_rs_command()
         .arg("editor-proj")
         .env("TRY_CONFIG_DIR", dir.path())
         .output()
@@ -547,9 +531,7 @@ fn config_with_theme() {
     let config = path_config(&dir.path().join("tries")) + "theme = \"Dracula\"\n";
     fs::write(dir.path().join("config.toml"), config).unwrap();
 
-    let p = Command::new("cargo")
-        .arg("run")
-        .arg("--")
+    let p = try_rs_command()
         .arg("themed-proj")
         .env("TRY_CONFIG_DIR", dir.path())
         .output()
@@ -568,9 +550,7 @@ fn config_with_invalid_theme_falls_back() {
     let config = path_config(&dir.path().join("tries")) + "theme = \"NonExistentTheme\"\n";
     fs::write(dir.path().join("config.toml"), config).unwrap();
 
-    let p = Command::new("cargo")
-        .arg("run")
-        .arg("--")
+    let p = try_rs_command()
         .arg("fallback-proj")
         .env("TRY_CONFIG_DIR", dir.path())
         .output()

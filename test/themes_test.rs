@@ -107,11 +107,7 @@ fn known_themes_exist() {
         "Man Page",
     ];
     for name in expected {
-        assert!(
-            names.contains(&name.to_string()),
-            "missing theme '{}'",
-            name
-        );
+        assert!(names.iter().any(|n| n == name), "missing theme '{}'", name);
     }
 }
 
