@@ -24,7 +24,14 @@ fn shell_path(path: str) -> str needs { std.sys.Env } {
     try_rs.utils.quote_shell_path(path, shell)
 }
 
-fn print_cd_or_editor(path: str, open_editor: bool, editor: Option<str>) needs { std.os.Libc, std.sys.Env } {
+fn emit_shell_output(text: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs } {
+    match env_var("TRY_RS_OUTPUT_FILE") {
+        Option.Some { value } => try_rs.utils.write_text(value, text),
+        Option.None {} => out(text),
+    }
+}
+
+fn print_cd_or_editor(path: str, open_editor: bool, editor: Option<str>) needs { std.os.Libc, std.sys.Env, std.sys.Fs } {
     let shell = try_rs.shell.resolve_shell()
     match env_var("TRY_RS_SHELL") {
         Option.Some { .. } => {}
@@ -34,18 +41,18 @@ fn print_cd_or_editor(path: str, open_editor: bool, editor: Option<str>) needs {
     if open_editor {
         match editor {
             Option.Some { value } => {
-                out("${value} ${shell_path(path.clone())}\n")
+                emit_shell_output("${value} ${shell_path(path.clone())}\n")
                 return
             }
             Option.None {} => {}
         }
     }
     if low == "nu" {
-        out("cd ${path}\n")
+        emit_shell_output("cd ${path}\n")
     } else if low == "powershell" || low == "pwsh" {
-        out("Set-Location -LiteralPath ${shell_path(path)}\n")
+        emit_shell_output("Set-Location -LiteralPath ${shell_path(path)}\n")
     } else {
-        out("cd ${shell_path(path)}\n")
+        emit_shell_output("cd ${shell_path(path)}\n")
     }
 }
 

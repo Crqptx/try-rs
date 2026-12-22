@@ -197,8 +197,17 @@ fn fish_picker_function(exe: str) -> str {
     if set -q TRY_RS_PICKER_HEIGHT
         set picker_args $picker_args --inline-height $TRY_RS_PICKER_HEIGHT
     end
-    set command (TRY_RS_SHELL=fish command @@CMD@@ $picker_args | string collect; test $pipestatus[1] -eq 0)
+    set out_file (mktemp 2>/dev/null)
+    if test -z "$out_file"
+        set out_file /tmp/try-rs.$fish_pid.(random).out
+    end
+    TRY_RS_SHELL=fish TRY_RS_OUTPUT_FILE="$out_file" command @@CMD@@ $picker_args
     set command_status $status
+    set command ""
+    if test -f "$out_file"
+        set command (cat "$out_file" | string collect)
+        rm -f "$out_file"
+    end
     if test $command_status -ne 0; return $command_status; end
     if test -n "$command"; eval $command; end
 end
@@ -223,8 +232,17 @@ fn fish_wrapper(exe: str) -> str {
             command @@CMD@@ $argv; return
         end
     end
-    set command (TRY_RS_SHELL=fish command @@CMD@@ $argv | string collect; test $pipestatus[1] -eq 0)
+    set out_file (mktemp 2>/dev/null)
+    if test -z "$out_file"
+        set out_file /tmp/try-rs.$fish_pid.(random).out
+    end
+    TRY_RS_SHELL=fish TRY_RS_OUTPUT_FILE="$out_file" command @@CMD@@ $argv
     set command_status $status
+    set command ""
+    if test -f "$out_file"
+        set command (cat "$out_file" | string collect)
+        rm -f "$out_file"
+    end
     if test $command_status -ne 0; return $command_status; end
     if test -n "$command"; eval $command; end
 end
@@ -240,9 +258,17 @@ fn posix_wrapper(shell_name: str, exe: str) -> str {
             -h|--help|-V|--version|--setup|--setup-stdout|--setup-clear|--completions) command try-rs "$@"; return ;;
         esac
     done
-    local output
-    output=$(TRY_RS_SHELL=@@SHELL@@ command try-rs "$@") || return $?
-    if [ -n "$output" ]; then eval "$output"; fi
+    local out_file="${TMPDIR:-/tmp}/try-rs.$$.${RANDOM:-0}"
+    rm -f "$out_file"
+    TRY_RS_SHELL=@@SHELL@@ TRY_RS_OUTPUT_FILE="$out_file" command try-rs "$@"
+    local command_status=$?
+    local output=""
+    if [ -f "$out_file" ]; then
+        output=$(cat "$out_file")
+        rm -f "$out_file"
+    fi
+    if [ $command_status -eq 0 ] && [ -n "$output" ]; then eval "$output"; fi
+    return $command_status
 }
 "#
         return tpl.replace("@@SHELL@@", shell_name.clone())
@@ -262,9 +288,17 @@ fn posix_wrapper(shell_name: str, exe: str) -> str {
             -h|--help|-V|--version|--setup|--setup-stdout|--setup-clear|--completions) command "$bin" "$@"; return ;;
         esac
     done
-    local output
-    output=$(TRY_RS_SHELL=@@SHELL@@ command "$bin" "$@") || return $?
-    if [ -n "$output" ]; then eval "$output"; fi
+    local out_file="${TMPDIR:-/tmp}/try-rs.$$.${RANDOM:-0}"
+    rm -f "$out_file"
+    TRY_RS_SHELL=@@SHELL@@ TRY_RS_OUTPUT_FILE="$out_file" command "$bin" "$@"
+    local command_status=$?
+    local output=""
+    if [ -f "$out_file" ]; then
+        output=$(cat "$out_file")
+        rm -f "$out_file"
+    fi
+    if [ $command_status -eq 0 ] && [ -n "$output" ]; then eval "$output"; fi
+    return $command_status
 }
 "#
     tpl.replace("@@BIN@@", bin_setup.clone()).replace("@@SHELL@@", shell_name.clone())
@@ -307,16 +341,22 @@ fn powershell_wrapper(exe: str) -> str {
     $tempFile = [System.IO.Path]::GetTempFileName()
     try {
         $env:TRY_RS_SHELL = 'powershell'
+        $env:TRY_RS_OUTPUT_FILE = $tempFile
         $previousEncoding = [Console]::OutputEncoding
         [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-        & $binary @args > $tempFile
+        & $binary @args
         $commandStatus = $LASTEXITCODE
         [Console]::OutputEncoding = $previousEncoding
-        $command = Get-Content $tempFile -Raw
-        if ($commandStatus -eq 0 -and $command) { Invoke-Expression $command.Trim() }
+        $command = ''
+        if (Test-Path -LiteralPath $tempFile) {
+            $raw = Get-Content -LiteralPath $tempFile -Raw
+            if ($raw) { $command = $raw.Trim() }
+        }
+        if ($commandStatus -eq 0 -and $command) { Invoke-Expression $command }
         else { $global:LASTEXITCODE = $commandStatus }
     } finally {
-        Remove-Item $tempFile -ErrorAction SilentlyContinue
+        Remove-Item Env:TRY_RS_OUTPUT_FILE -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tempFile -ErrorAction SilentlyContinue
     }
 }
 "#
@@ -330,8 +370,13 @@ fn nu_wrapper() -> str {
         ^try-rs ...$all_args
         return
     }
-    let output = (with-env { TRY_RS_SHELL: "nu" } { ^try-rs ...$all_args } | str trim)
-    if ($output | is-not-empty) {
+    let temp_dir = ($env.TEMP? | default ($env.TMPDIR? | default "/tmp"))
+    let out_file = ($temp_dir | path join $"try-rs-($nu.pid)-(random int 0..2147483647).out")
+    with-env { TRY_RS_SHELL: "nu", TRY_RS_OUTPUT_FILE: $out_file } { ^try-rs ...$all_args }
+    let command_status = $env.LAST_EXIT_CODE
+    let output = if ($out_file | path exists) { open --raw $out_file | str trim } else { "" }
+    if ($out_file | path exists) { rm -f $out_file }
+    if $command_status == 0 and ($output | is-not-empty) {
         if ($output | str starts-with "cd ") {
             let path = ($output | str replace --regex '^cd ' '')
             if ($path | path exists) { cd $path }
