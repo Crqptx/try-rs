@@ -20,25 +20,15 @@ fn help_text() -> str {
 }
 
 fn shell_path(path: str) -> str needs { std.sys.Env } {
-    let shell: str = match env_var("TRY_RS_SHELL") {
-        Option.Some { value } => value,
-        Option.None {} => {
-            match env_var("SHELL") {
-                Option.Some { value } => value,
-                Option.None {} => if std.os.target_os() == 2u8 { "powershell" } else { "bash" },
-            }
-        }
-    }
+    let shell = try_rs.shell.resolve_shell()
     try_rs.utils.quote_shell_path(path, shell)
 }
 
 fn print_cd_or_editor(path: str, open_editor: bool, editor: Option<str>) needs { std.os.Libc, std.sys.Env } {
-    let shell: str = match env_var("TRY_RS_SHELL") {
-        Option.Some { value } => value,
-        Option.None {} => match try_rs.utils.detect_shell() {
-            Option.Some { value } => value,
-            Option.None {} => if std.os.target_os() == 2u8 { "powershell" } else { "bash" },
-        },
+    let shell = try_rs.shell.resolve_shell()
+    match env_var("TRY_RS_SHELL") {
+        Option.Some { .. } => {}
+        Option.None {} => err(try_rs.shell.direct_invocation_hint(shell.clone())),
     }
     let low = try_rs.utils.to_ascii_lower(shell)
     if open_editor {

@@ -26,68 +26,280 @@ pub fn normalize_shell(name: str) -> str {
     else { s }
 }
 
-fn fish_picker_function() -> str {
-    r#"function try-rs-picker
-    set picker_args --inline-picker
+pub fn shell_from_hint(hint: str) -> Option<str> {
+    let low = try_rs.utils.to_ascii_lower(hint)
+    if std.text.contains(low.clone(), "fish") { return Option.Some { value: "fish" } }
+    if std.text.contains(low.clone(), "zsh") { return Option.Some { value: "zsh" } }
+    if std.text.contains(low.clone(), "powershell") || std.text.contains(low.clone(), "pwsh") {
+        return Option.Some { value: "powershell" }
+    }
+    if std.text.contains(low.clone(), "cmd.exe") { return Option.Some { value: "powershell" } }
+    if std.text.contains(low.clone(), "bash") { return Option.Some { value: "bash" } }
+    if low == "nu"
+        || low == "nu.exe"
+        || std.text.contains(low.clone(), "nushell")
+        || low.ends_with("/nu")
+        || low.ends_with("\\nu")
+        || low.ends_with("/nu.exe")
+        || low.ends_with("\\nu.exe")
+        || std.text.contains(low.clone(), "/nu/")
+        || std.text.contains(low.clone(), "\\nu\\") {
+        return Option.Some { value: "nu" }
+    }
+    Option.None {}
+}
+
+pub fn detect_shell() -> Option<str> needs { std.sys.Env } {
+    match try_rs.utils.env_opt("TRY_RS_SHELL") {
+        Option.Some { value } => {
+            match shell_from_hint(value.clone()) {
+                Option.Some { value: sh } => return Option.Some { value: sh },
+                Option.None {} => return Option.Some { value: value },
+            }
+        }
+        Option.None {} => {}
+    }
+    match try_rs.utils.env_opt("SHELL") {
+        Option.Some { value } => {
+            match shell_from_hint(value) {
+                Option.Some { value: sh } => return Option.Some { value: sh },
+                Option.None {} => {}
+            }
+        }
+        Option.None {} => {}
+    }
+    match try_rs.utils.env_opt("MSYSTEM") {
+        Option.Some { value } => {
+            let low = try_rs.utils.to_ascii_lower(value)
+            if std.text.contains(low.clone(), "mingw")
+                || std.text.contains(low.clone(), "msys")
+                || std.text.contains(low.clone(), "cygwin")
+                || std.text.contains(low.clone(), "ucrt")
+                || std.text.contains(low.clone(), "clang") {
+                return Option.Some { value: "bash" }
+            }
+        }
+        Option.None {} => {}
+    }
+    match try_rs.utils.env_opt("TERM") {
+        Option.Some { value } => {
+            let low = try_rs.utils.to_ascii_lower(value)
+            if std.text.contains(low.clone(), "msys")
+                || std.text.contains(low.clone(), "cygwin")
+                || std.text.contains(low.clone(), "mintty")
+                || low.starts_with("xterm")
+                || low.starts_with("screen")
+                || low.starts_with("tmux") {
+                return Option.Some { value: "bash" }
+            }
+        }
+        Option.None {} => {}
+    }
+    match try_rs.utils.env_opt("COMSPEC") {
+        Option.Some { value } => {
+            match shell_from_hint(value) {
+                Option.Some { value: sh } => return Option.Some { value: sh },
+                Option.None {} => {}
+            }
+        }
+        Option.None {} => {}
+    }
+    if std.os.target_os() == 2u8 {
+        Option.Some { value: "powershell" }
+    } else {
+        Option.Some { value: "bash" }
+    }
+}
+
+pub fn resolve_shell() -> str needs { std.sys.Env } {
+    match detect_shell() {
+        Option.Some { value } => value,
+        Option.None {} => if std.os.target_os() == 2u8 { "powershell" } else { "bash" },
+    }
+}
+
+pub fn direct_invocation_hint(shell: str) -> str {
+    let sh = normalize_shell(shell)
+    if sh == "powershell" {
+        "Shell integration not active: run try-rs --setup powershell or invoke via the try-rs function.\n"
+    } else if sh == "nu" {
+        "Shell integration not active: run try-rs --setup nu or invoke via the try-rs command.\n"
+    } else if sh == "fish" {
+        "Shell integration not active: run try-rs --setup fish or invoke via the try-rs function.\n"
+    } else {
+        let hint: str = "Shell integration not active: run eval \"$$(try-rs --setup-stdout "
+        hint.push(sh)
+        hint.push(")\" or invoke via the try-rs shell function.\n")
+        hint
+    }
+}
+
+fn is_absolute_path(path: str) -> bool {
+    if path.starts_with("/") || path.starts_with("\\") { return true }
+    if path.len() >= 2u64 && path[1u64..2u64] == ":" { return true }
+    false
+}
+
+fn current_exe_path() -> Option<str> needs { std.sys.Env } {
+    let raw: str = match std.os.argv0_bytes() {
+        Option.Some { value } => {
+            let s: str = try { value.to_str()? } catch { std.Malformed { .. } => return Option.None {} }
+            s
+        }
+        Option.None {} => "",
+    }
+    if raw.len() == 0u64 { return Option.None {} }
+    if !raw.contains("/") && !raw.contains("\\") { return Option.None {} }
+    if is_absolute_path(raw) { return Option.Some { value: raw } }
+    if raw.starts_with("../") || raw.starts_with("..\\") { return Option.None {} }
+    let cwd: str = match try_rs.utils.env_opt("PWD") {
+        Option.Some { value } => value,
+        Option.None {} => return Option.None {},
+    }
+    if cwd.len() == 0u64 { return Option.None {} }
+    let rel = raw.clone()
+    if rel.starts_with("./") || rel.starts_with(".\\") { rel = rel[2u64..rel.len()].clone() }
+    let sep: str = if cwd.contains("\\") && !cwd.contains("/") { "\\" } else { "/" }
+    let path = cwd.clone()
+    if !path.ends_with("/") && !path.ends_with("\\") { path.push(sep) }
+    path.push(rel)
+    Option.Some { value: path }
+}
+
+fn quote_integration_path(path: str, shell: str) -> str {
+    let sh = normalize_shell(shell)
+    if sh == "fish" {
+        let escaped = path.replace("\\", "\\\\").replace("'", "\\'")
+        let quoted: str = "'"
+        quoted.push(escaped)
+        quoted.push("'")
+        quoted
+    } else if sh == "nu" {
+        try_rs.utils.quote_shell_path(path, "nu")
+    } else {
+        try_rs.utils.quote_shell_path(path, sh)
+    }
+}
+
+fn fish_picker_function(exe: str) -> str {
+    let bin_setup = ""
+    let cmd = if exe.len() > 0u64 { "$$bin" } else { "try-rs" }
+    if exe.len() > 0u64 {
+        let q = quote_integration_path(exe, "fish")
+        bin_setup.push("    set bin try-rs\n    if not command -q try-rs\n        if test -x ")
+        bin_setup.push(q.clone())
+        bin_setup.push("\n            set bin ")
+        bin_setup.push(q)
+        bin_setup.push("\n        end\n    end\n")
+    }
+    let tpl = r#"function try-rs-picker
+@@BIN@@    set picker_args --inline-picker
     if set -q TRY_RS_PICKER_HEIGHT
         set picker_args $picker_args --inline-height $TRY_RS_PICKER_HEIGHT
     end
-    set command (TRY_RS_SHELL=fish command try-rs $picker_args | string collect; test $pipestatus[1] -eq 0)
+    set command (TRY_RS_SHELL=fish command @@CMD@@ $picker_args | string collect; test $pipestatus[1] -eq 0)
     set command_status $status
     if test $command_status -ne 0; return $command_status; end
     if test -n "$command"; eval $command; end
 end
 "#
+    tpl.replace("@@BIN@@", bin_setup).replace("@@CMD@@", cmd.clone())
 }
 
-fn fish_wrapper() -> str {
-    r#"function try-rs
-    for arg in $argv
+fn fish_wrapper(exe: str) -> str {
+    let bin_setup = ""
+    let cmd = if exe.len() > 0u64 { "$$bin" } else { "try-rs" }
+    if exe.len() > 0u64 {
+        let q = quote_integration_path(exe, "fish")
+        bin_setup.push("    set bin try-rs\n    if not command -q try-rs\n        if test -x ")
+        bin_setup.push(q.clone())
+        bin_setup.push("\n            set bin ")
+        bin_setup.push(q)
+        bin_setup.push("\n        end\n    end\n")
+    }
+    let tpl = r#"function try-rs
+@@BIN@@    for arg in $argv
         if string match -q -- '--help' $arg; or contains -- $arg -h --version -V --setup --setup-stdout --setup-clear --completions
-            command try-rs $argv; return
+            command @@CMD@@ $argv; return
         end
     end
-    set command (TRY_RS_SHELL=fish command try-rs $argv | string collect; test $pipestatus[1] -eq 0)
+    set command (TRY_RS_SHELL=fish command @@CMD@@ $argv | string collect; test $pipestatus[1] -eq 0)
     set command_status $status
     if test $command_status -ne 0; return $command_status; end
     if test -n "$command"; eval $command; end
 end
 "#
+    tpl.replace("@@BIN@@", bin_setup).replace("@@CMD@@", cmd.clone())
 }
 
-fn bash_wrapper() -> str {
-    r#"try-rs() {
+fn posix_wrapper(shell_name: str, exe: str) -> str {
+    if exe.len() == 0u64 {
+        let tpl = r#"try-rs() {
     for arg in "$@"; do
         case "$arg" in
             -h|--help|-V|--version|--setup|--setup-stdout|--setup-clear|--completions) command try-rs "$@"; return ;;
         esac
     done
     local output
-    output=$(TRY_RS_SHELL=bash command try-rs "$@") || return $?
+    output=$(TRY_RS_SHELL=@@SHELL@@ command try-rs "$@") || return $?
     if [ -n "$output" ]; then eval "$output"; fi
 }
 "#
-}
-
-fn zsh_wrapper() -> str {
-    r#"try-rs() {
-    for arg in "$@"; do
+        return tpl.replace("@@SHELL@@", shell_name.clone())
+    }
+    let q = quote_integration_path(exe, shell_name.clone())
+    let probe = if shell_name == "zsh" { "whence -p try-rs" } else { "type -P try-rs" }
+    let bin_setup = "    local bin=\"try-rs\"\n    if ! "
+    bin_setup.push(probe)
+    bin_setup.push(" >/dev/null 2>&1; then\n        if [ -x ")
+    bin_setup.push(q.clone())
+    bin_setup.push(" ]; then\n            bin=")
+    bin_setup.push(q)
+    bin_setup.push("\n        fi\n    fi\n")
+    let tpl = r#"try-rs() {
+@@BIN@@    for arg in "$@"; do
         case "$arg" in
-            -h|--help|-V|--version|--setup|--setup-stdout|--setup-clear|--completions) command try-rs "$@"; return ;;
+            -h|--help|-V|--version|--setup|--setup-stdout|--setup-clear|--completions) command "$bin" "$@"; return ;;
         esac
     done
     local output
-    output=$(TRY_RS_SHELL=zsh command try-rs "$@") || return $?
+    output=$(TRY_RS_SHELL=@@SHELL@@ command "$bin" "$@") || return $?
     if [ -n "$output" ]; then eval "$output"; fi
 }
 "#
+    tpl.replace("@@BIN@@", bin_setup.clone()).replace("@@SHELL@@", shell_name.clone())
 }
 
-fn powershell_wrapper() -> str {
-    r#"function global:try-rs {
-    $binaryName = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { 'try-rs.exe' } else { 'try-rs' }
+fn bash_wrapper(exe: str) -> str {
+    posix_wrapper("bash", exe)
+}
+
+fn zsh_wrapper(exe: str) -> str {
+    posix_wrapper("zsh", exe)
+}
+
+fn powershell_wrapper(exe: str) -> str {
+    let resolve = ""
+    if exe.len() > 0u64 {
+        let q = quote_integration_path(exe, "powershell")
+        let tpl = r#"    $binaryName = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { 'try-rs.exe' } else { 'try-rs' }
+    $binary = $null
+    try {
+        $binary = (Get-Command $binaryName -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    } catch { $binary = $null }
+    if (-not $binary -and (Test-Path -LiteralPath @@EXE@@ -PathType Leaf)) {
+        $binary = @@EXE@@
+    }
+    if (-not $binary) { throw 'try-rs binary not found; install try-rs or run try-rs --setup powershell again.' }
+"#
+        resolve = tpl.replace("@@EXE@@", q)
+    } else {
+        resolve = r#"    $binaryName = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { 'try-rs.exe' } else { 'try-rs' }
     $binary = (Get-Command $binaryName -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    foreach ($a in $args) {
+"#
+    }
+    let tpl = r#"function global:try-rs {
+@@RESOLVE@@    foreach ($a in $args) {
         if ($a -in @('-h', '--help', '-V', '--version', '--setup', '--setup-stdout', '--setup-clear', '--completions')) {
             & $binary @args; return
         }
@@ -108,6 +320,7 @@ fn powershell_wrapper() -> str {
     }
 }
 "#
+    tpl.replace("@@RESOLVE@@", resolve)
 }
 
 fn nu_wrapper() -> str {
@@ -190,26 +403,30 @@ fn completions_for(shell: str) -> str {
     else { "" }
 }
 
-pub fn get_shell_content(shell_raw: str) -> str {
+pub fn render_shell_content(shell_raw: str, exe: Option<str>) -> str {
     let sh = normalize_shell(shell_raw)
     let comp = completions_for(sh.clone())
+    let exe_path: str = match exe {
+        Option.Some { value } => value.clone(),
+        Option.None {} => "",
+    }
     let result = ""
     if sh == "fish" {
-        result.push(fish_wrapper())
+        result.push(fish_wrapper(exe_path.clone()))
         result.push("\n")
-        result.push(fish_picker_function())
+        result.push(fish_picker_function(exe_path))
         result.push("\n")
         result.push(comp)
     } else if sh == "bash" {
-        result.push(bash_wrapper())
+        result.push(bash_wrapper(exe_path.clone()))
         result.push("\n")
         result.push(comp)
     } else if sh == "zsh" {
-        result.push(zsh_wrapper())
+        result.push(zsh_wrapper(exe_path.clone()))
         result.push("\n")
         result.push(comp)
     } else if sh == "powershell" {
-        result.push(powershell_wrapper())
+        result.push(powershell_wrapper(exe_path.clone()))
         result.push("\n")
         result.push(comp)
     } else if sh == "nu" {
@@ -217,7 +434,11 @@ pub fn get_shell_content(shell_raw: str) -> str {
         result.push("\n")
         result.push(comp)
     }
-    result
+    result.replace("\r\n", "\n").replace("\r", "\n")
+}
+
+pub fn get_shell_content(shell_raw: str) -> str needs { std.sys.Env } {
+    render_shell_content(shell_raw, current_exe_path())
 }
 
 pub fn get_shell_integration_path(shell_raw: str) -> str needs { std.sys.Env } {
@@ -308,15 +529,8 @@ fn remove_source_from_rc(rc_path: str) needs { std.sys.Fs, std.os.Libc } {
     try_rs.utils.write_text(rc_path, out)
 }
 
-fn quote_source(path: str) -> str {
-    if path.contains(" ") {
-        let s: str = "\""
-        s.push(path)
-        s.push("\"")
-        s
-    } else {
-        path.clone()
-    }
+fn quote_source(path: str, shell: str) -> str {
+    quote_integration_path(path, shell)
 }
 
 fn write_integration(sh: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
@@ -335,21 +549,21 @@ pub fn setup_shell(shell_raw: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc 
     try_rs.utils.write_text(file_path.clone(), get_shell_content(sh.clone()))
     let home: str = match home_dir() { Option.Some { value } => value, Option.None {} => "." }
     if sh == "bash" {
-        let quoted = quote_source(file_path.clone())
+        let quoted = quote_source(file_path.clone(), "bash")
         let source_cmd = "source ${quoted}"
         append_source_to_rc(try_rs.utils.join_path(home.clone(), ".bashrc"), source_cmd)
     } else if sh == "zsh" {
-        let quoted = quote_source(file_path.clone())
+        let quoted = quote_source(file_path.clone(), "zsh")
         let source_cmd = "source ${quoted}"
         append_source_to_rc(try_rs.utils.join_path(home.clone(), ".zshrc"), source_cmd)
     } else if sh == "powershell" {
         let profile = try_rs.utils.join_path(try_rs.utils.join_path(try_rs.utils.join_path(home.clone(), "Documents"), "PowerShell"), "Microsoft.PowerShell_profile.ps1")
-        let quoted = quote_source(file_path.clone())
+        let quoted = quote_source(file_path.clone(), "powershell")
         let source_cmd = ". ${quoted}"
         append_source_to_rc(profile, source_cmd)
     } else if sh == "nu" {
         let nu_config = try_rs.utils.join_path(try_rs.utils.join_path(try_rs.utils.join_path(home.clone(), ".config"), "nushell"), "config.nu")
-        let quoted = quote_source(file_path.clone())
+        let quoted = quote_source(file_path.clone(), "nu")
         let source_cmd = "source ${quoted}"
         if try_rs.utils.path_exists(nu_config.clone()) {
             append_source_to_rc(nu_config, source_cmd)
@@ -372,7 +586,7 @@ fn home_dir() -> Option<str> needs { std.sys.Env } {
     try_rs.utils.env_opt("USERPROFILE")
 }
 
-pub fn setup_stdout(shell_raw: str) needs { std.os.Libc } {
+pub fn setup_stdout(shell_raw: str) needs { std.sys.Env, std.os.Libc } {
     out(get_shell_content(shell_raw))
 }
 

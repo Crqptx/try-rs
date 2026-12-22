@@ -466,11 +466,47 @@ fn ansi_bg(c: tui.Color) -> str {
     out
 }
 
-fn clip_to(s: str, max: u64) -> str {
+fn char_cols(c: u32) -> u64 {
+    if c < 0x20u32 { return 0u64 }
+    if c >= 0x300u32 && c <= 0x36fu32 { return 0u64 }
+    if c == 0x200du32 || c == 0xfeffu32 { return 0u64 }
+    if (c >= 0x1100u32 && c <= 0x115fu32)
+        || (c >= 0x2e80u32 && c <= 0xa4cfu32)
+        || (c >= 0xac00u32 && c <= 0xd7a3u32)
+        || (c >= 0xf900u32 && c <= 0xfaffu32)
+        || (c >= 0xff00u32 && c <= 0xff60u32)
+        || (c >= 0x1f300u32 && c <= 0x1faffu32) { return 2u64 }
+    1u64
+}
+
+fn text_width(s: str) -> u64 {
+    let n: u64 = 0u64
+    for c in s.chars() { n = n + char_cols(c) }
+    n
+}
+
+fn clip_cols(s: str, max: u64) -> str {
     if max == 0u64 { return "" }
-    if s.len() <= max { return s.clone() }
-    let at = s.floor_char_boundary(max)
-    s[0..at].clone()
+    if text_width(s) <= max { return s.clone() }
+    let out: str = ""
+    let used: u64 = 0u64
+    for c in s.chars() {
+        let w = char_cols(c)
+        if used + w > max { break }
+        out.push(std.text.from_scalar(c))
+        used = used + w
+    }
+    out
+}
+
+fn num_str(n: u64) -> str {
+    let out: str = ""
+    std.text.push_u64(mut out, n)
+    out
+}
+
+fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
 }
 
 fn date_of(ns: u64) -> str needs { std.sys.Clock } {
@@ -479,193 +515,1048 @@ fn date_of(ns: u64) -> str needs { std.sys.Clock } {
     std.time.format_civil(dt, "%Y-%m-%d")
 }
 
-fn icon_for(e: Entry) -> str {
-    if e.is_current { return "*" }
-    if e.is_git { return "g" }
-    if e.is_rust { return "r" }
-    if e.is_go { return "o" }
-    if e.is_python { return "p" }
-    if e.is_maven { return "m" }
-    if e.is_node { return "n" }
-    "d"
+// A single styled terminal row with tracked display width. Every write clips
+// to the remaining cells, and pad() fills the rest so rows never wrap.
+struct Line {
+    buf: std.bytes.Bytes,
+    used: u64,
+    width: u64,
+    has_bg: bool,
+    bg: tui.Color,
+    base_has: bool,
+    base_bg: tui.Color,
 }
 
-fn push_header(mut frame: std.bytes.Bytes, app: App, title: str) {
-    frame.push_str(ansi_bg(app.theme.list_highlight_bg))
-    frame.push_str(ansi_fg(app.theme.list_highlight_fg))
-    frame.push_str(" ")
-    frame.push_str(title)
-    frame.push_str(" | ")
-    frame.push_str("try-rs")
-    frame.push_str(" | tabs ")
-    frame.push_u64(app.active_tab + 1u64)
-    frame.push_str("/")
-    frame.push_u64(app.tries_dirs.len())
-    frame.push_str(" | theme ")
-    frame.push_str(app.theme.name.clone())
-    frame.push_str(" | query ")
-    frame.push_str(app.query.clone())
-    frame.push_str(" ")
-    frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
+fn line_new(width: u64, bg: Option<tui.Color>) -> Line {
+    let has = false
+    let col = tui.Color.default()
+    match bg {
+        Option.Some { value } => {
+            has = true
+            col = value
+        }
+        Option.None {} => {}
+    }
+    Line {
+        buf: std.bytes.Bytes.with_capacity(width * 8u64 + 64u64),
+        used: 0u64,
+        width: width,
+        has_bg: has,
+        bg: col,
+        base_has: has,
+        base_bg: col,
+    }
 }
 
-fn push_footer(mut frame: std.bytes.Bytes, app: App) {
+fn Line.style(mut l: Line, fg: tui.Color, bold: bool) {
+    l.buf.push_str("\u{1b}[0m")
+    if bold { l.buf.push_str("\u{1b}[1m") }
+    l.buf.push_str(ansi_fg(fg))
+    if l.has_bg { l.buf.push_str(ansi_bg(l.bg)) }
+}
+
+fn Line.emit(mut l: Line, s: str) {
+    if l.used >= l.width { return }
+    let avail = l.width - l.used
+    let c = clip_cols(s, avail)
+    l.buf.push_str(c)
+    l.used = l.used + text_width(c)
+}
+
+fn Line.text(mut l: Line, s: str, fg: tui.Color) {
+    l.style(fg, false)
+    l.emit(s)
+}
+
+fn Line.bold(mut l: Line, s: str, fg: tui.Color) {
+    l.style(fg, true)
+    l.emit(s)
+}
+
+fn Line.fill_to(mut l: Line, target: u64) {
+    let end = if target > l.width { l.width } else { target }
+    if l.used >= end { return }
+    let n = end - l.used
+    l.buf.push_str("\u{1b}[0m")
+    if l.has_bg { l.buf.push_str(ansi_bg(l.bg)) }
+    for i in 0..n { l.buf.push_byte(32u8) }
+    l.used = end
+}
+
+fn Line.pad(mut l: Line) {
+    let w = l.width
+    l.fill_to(w)
+}
+
+fn Line.right_to(mut l: Line, end: u64, s: str, fg: tui.Color) {
+    let tw = text_width(s)
+    let target = if end > tw { end - tw } else { 0u64 }
+    l.fill_to(target)
+    l.text(s, fg)
+}
+
+fn Line.set_bg(mut l: Line, bg: Option<tui.Color>) {
+    match bg {
+        Option.Some { value } => {
+            l.has_bg = true
+            l.bg = value
+        }
+        Option.None {} => { l.has_bg = false }
+    }
+}
+
+fn Line.restore_bg(mut l: Line) {
+    l.has_bg = l.base_has
+    l.bg = l.base_bg
+}
+
+fn Line.hline_to(mut l: Line, target: u64, fg: tui.Color) {
+    let end = if target > l.width { l.width } else { target }
+    if l.used >= end { return }
+    l.style(fg, false)
+    let n = end - l.used
+    for i in 0..n { l.buf.push_str("─") }
+    l.used = end
+}
+
+fn Line.panel_top(mut l: Line, title: str, title_fg: tui.Color, border_fg: tui.Color) {
+    let w = l.width
+    l.restore_bg()
+    if w < 2u64 {
+        l.pad()
+        return
+    }
+    l.text("╭─ ", border_fg)
+    l.bold(title, title_fg)
+    l.text(" ", border_fg)
+    l.hline_to(w - 1u64, border_fg)
+    l.text("╮", border_fg)
+    l.pad()
+}
+
+fn Line.panel_bottom(mut l: Line, border_fg: tui.Color) {
+    let w = l.width
+    l.restore_bg()
+    if w < 2u64 {
+        l.pad()
+        return
+    }
+    l.text("╰", border_fg)
+    l.hline_to(w - 1u64, border_fg)
+    l.text("╯", border_fg)
+    l.pad()
+}
+
+fn Line.panel_sep(mut l: Line, border_fg: tui.Color) {
+    let w = l.width
+    l.restore_bg()
+    if w < 2u64 {
+        l.pad()
+        return
+    }
+    l.text("├", border_fg)
+    l.hline_to(w - 1u64, border_fg)
+    l.text("┤", border_fg)
+    l.pad()
+}
+
+fn Line.panel_begin(mut l: Line, border_fg: tui.Color) {
+    l.restore_bg()
+    l.text("│", border_fg)
+}
+
+fn Line.panel_end(mut l: Line, border_fg: tui.Color) {
+    let w = l.width
+    if w < 1u64 { return }
+    if l.used < w - 1u64 { l.fill_to(w - 1u64) }
+    l.restore_bg()
+    l.text("│", border_fg)
+}
+
+fn Line.panel_blank(mut l: Line, border_fg: tui.Color) {
+    l.panel_begin(border_fg)
+    let w = l.width
+    if w > 2u64 { l.fill_to(w - 1u64) }
+    l.panel_end(border_fg)
+}
+
+fn canvas_bg(app: App) -> Option<tui.Color> {
+    if app.transparent_background ?? false { return Option.None {} }
+    match app.theme.background {
+        Option.Some { value } => Option.Some { value: value },
+        Option.None {} => Option.None {},
+    }
+}
+
+fn entry_icon(app: App, e: Entry) -> (str, tui.Color) {
+    if e.is_rust { return ("R", app.theme.icon_rust) }
+    if e.is_go { return ("G", app.theme.icon_go) }
+    if e.is_python { return ("P", app.theme.icon_python) }
+    if e.is_node { return ("N", app.theme.icon_mise) }
+    if e.is_maven { return ("M", app.theme.icon_maven) }
+    if e.is_git { return ("g", app.theme.icon_git) }
+    ("d", app.theme.icon_folder)
+}
+
+fn push_badge(mut l: Line, letter: str, label: str, color: tui.Color, dim: tui.Color) {
+    l.text("[", dim)
+    l.bold(letter, color)
+    l.text("]", dim)
+    if label.len() > 0u64 {
+        l.text(label, color)
+    }
+}
+
+fn frame_at(mut frame: std.bytes.Bytes, row: u64, col: u64) {
+    frame.push_str("\u{1b}[")
+    frame.push_u64(row)
+    frame.push_str(";")
+    frame.push_u64(col)
+    frame.push_str("H")
+}
+
+fn push_line_at(mut frame: std.bytes.Bytes, row: u64, col: u64, line: Line) {
+    frame_at(mut frame, row, col)
+    frame.push_bytes(line.buf.view_of())
     frame.push_str("\u{1b}[0m")
-    frame.push_str(ansi_fg(app.theme.helpers_colors))
-    frame.push_str("\u{1b}[K")
-    if app.mode == 2u64 {
-        frame.push_str(" Rename: ")
-        frame.push_str(app.rename_input.clone())
-        frame.push_str("_   (Enter confirm, Esc cancel)")
-    } else if app.mode == 3u64 {
-        frame.push_str(" Theme select: Up/Down choose, Enter save, Space transparent, Esc cancel")
-    } else if app.mode == 4u64 {
-        frame.push_str(" About: try-rs for Blood - workspace manager for temporary experiments")
-    } else if app.status_message is Option.Some {
-        match app.status_message {
-            Option.Some { value } => {
-                frame.push_str(ansi_fg(app.theme.status_message))
-                frame.push_str(" ")
-                frame.push_str(value)
+}
+
+fn tab_label(path: str) -> str {
+    let n = base_name_of(path)
+    if n.len() > 0u64 { clip_cols(n, 14u64) } else { clip_cols(path, 14u64) }
+}
+
+fn build_header(app: App, width: u64) -> Line {
+    let bar_bg = app.theme.list_highlight_bg
+    let bar_fg = app.theme.list_highlight_fg
+    let l = line_new(width, Option.Some { value: bar_bg })
+    l.text(" ", bar_fg)
+    l.bold("try", app.theme.title_try)
+    l.bold("-rs", app.theme.title_rs)
+    l.text("  ", bar_fg)
+    for i in 0..app.tries_dirs.len() {
+        let tab: str = " "
+        std.text.push_u64(mut tab, i + 1u64)
+        tab.push(":")
+        tab.push(tab_label(app.tries_dirs[i]))
+        tab.push(" ")
+        if i == app.active_tab {
+            l.set_bg(Option.Some { value: app.theme.list_selected_fg })
+            l.bold(tab, bar_bg)
+            l.set_bg(Option.Some { value: bar_bg })
+        } else {
+            l.text(tab, bar_fg)
+        }
+    }
+    let right: str = " Theme: ${app.theme.name} "
+    l.right_to(width, right, app.theme.title_rs)
+    l.pad()
+    l
+}
+
+fn build_search_top(app: App, width: u64) -> Line {
+    let l = line_new(width, canvas_bg(app))
+    l.panel_top("Search", app.theme.search_title, app.theme.search_border)
+    l
+}
+
+fn build_search_bottom(app: App, width: u64) -> Line {
+    let l = line_new(width, canvas_bg(app))
+    l.panel_bottom(app.theme.search_border)
+    l
+}
+
+fn build_search_mid(app: App, width: u64) -> Line {
+    let bg = canvas_bg(app)
+    let l = line_new(width, bg)
+    l.panel_begin(app.theme.search_border)
+    l.set_bg(bg)
+    l.bold(" Search  › ", app.theme.search_title)
+    if app.query.len() > 0u64 {
+        l.bold(app.query, app.theme.list_highlight_fg)
+    } else {
+        l.text("type to filter or create a new folder", app.theme.helpers_colors)
+    }
+    l.bold("▌", app.theme.search_title)
+    let count = " ${num_str(app.filtered.len())} / ${num_str(app.all_entries.len())} "
+    if width > 2u64 {
+        l.right_to(width - 1u64, count, app.theme.helpers_colors)
+    }
+    l.panel_end(app.theme.search_border)
+    l
+}
+
+fn build_search_inline(app: App, width: u64) -> Line {
+    let bg = canvas_bg(app)
+    let l = line_new(width, bg)
+    l.bold(" Search  › ", app.theme.search_title)
+    if app.query.len() > 0u64 {
+        l.bold(app.query, app.theme.list_highlight_fg)
+    } else {
+        l.text("type to filter or create a new folder", app.theme.helpers_colors)
+    }
+    l.bold("▌", app.theme.search_title)
+    let count = " ${num_str(app.filtered.len())} / ${num_str(app.all_entries.len())} "
+    l.right_to(width, count, app.theme.helpers_colors)
+    l.pad()
+    l
+}
+
+fn left_has_date(width: u64) -> bool {
+    width >= 44u64
+}
+
+fn right_panel_enabled(app: App, cols: u64) -> bool {
+    let preview_on = app.show_preview ?? true
+    app.right_panel_visible && preview_on && cols >= 96u64
+}
+
+fn right_panel_width(app: App, cols: u64) -> u64 {
+    let want = match app.right_panel_width {
+        Option.Some { value } => if value > 0i64 { value.to_u64() } else { 34u64 },
+        Option.None {} => 34u64,
+    }
+    let w = want
+    if w < 24u64 { w = 24u64 }
+    let maxw = cols / 2u64
+    if w > maxw { w = maxw }
+    w
+}
+
+fn show_disk_on(app: App) -> bool {
+    app.show_disk ?? false
+}
+
+fn legend_on(app: App) -> bool {
+    app.show_legend ?? true
+}
+
+fn build_left_row(app: App, width: u64, y: u64, main_top: u64, main_bottom: u64, scroll: u64, list_rows: u64) -> Line needs { std.sys.Clock } {
+    let bg = canvas_bg(app)
+    let l = line_new(width, bg)
+    let border = app.theme.folder_border
+    if y == main_top {
+        let title: str = "Folders ("
+        title.push(num_str(app.filtered.len()))
+        title.push(")")
+        l.panel_top(title, app.theme.folder_title, border)
+        return l
+    }
+    if y == main_top + 1u64 {
+        l.panel_begin(border)
+        l.set_bg(bg)
+        l.text("  ", app.theme.folder_title)
+        if left_has_date(width) {
+            l.bold("TYPE ", app.theme.folder_title)
+            l.bold("MODIFIED    ", app.theme.folder_title)
+        } else {
+            l.bold("TYPE ", app.theme.folder_title)
+        }
+        l.bold("NAME", app.theme.folder_title)
+        l.panel_end(border)
+        return l
+    }
+    if y == main_top + 2u64 {
+        l.panel_sep(border)
+        return l
+    }
+    if y == main_bottom {
+        l.panel_bottom(border)
+        return l
+    }
+    let row_idx = y - (main_top + 3u64)
+    let total = app.filtered.len() + (if app.show_new_option { 1u64 } else { 0u64 })
+    l.panel_begin(border)
+    if row_idx >= list_rows {
+        l.panel_end(border)
+        return l
+    }
+    let idx = scroll + row_idx
+    if idx >= total {
+        if total == 0u64 && row_idx == 0u64 {
+            l.set_bg(bg)
+            l.text("  ", app.theme.helpers_colors)
+            if app.query.len() > 0u64 {
+                l.text("No folders match this search.", app.theme.helpers_colors)
+            } else {
+                l.text("No folders yet - type a name and press Enter.", app.theme.helpers_colors)
             }
-            Option.None {} => {}
+        }
+        l.panel_end(border)
+        return l
+    }
+    let selected = idx == app.selected_index
+    if selected {
+        l.set_bg(Option.Some { value: app.theme.list_highlight_bg })
+    } else {
+        l.set_bg(bg)
+    }
+    let sel_fg = if selected { app.theme.list_selected_fg } else { app.theme.list_highlight_fg }
+    let dim = if selected { sel_fg } else { app.theme.helpers_colors }
+    if idx < app.filtered.len() {
+        let e = app.filtered[idx]
+        let date_on = left_has_date(width)
+        if selected {
+            l.bold("▌ ", app.theme.title_try)
+        } else {
+            l.text("  ", dim)
+        }
+        let (letter, icolor) = entry_icon(app, e)
+        l.text("[", dim)
+        l.bold(letter, icolor)
+        l.text("]  ", dim)
+        if date_on {
+            let dcolor = if selected { sel_fg } else { app.theme.list_date }
+            l.text(date_of(e.modified_ns), dcolor)
+            l.text("  ", dim)
+        }
+        let name_fg = if selected {
+            sel_fg
+        } else if app.query.len() > 0u64 || e.is_current {
+            app.theme.list_match_fg
+        } else {
+            app.theme.list_highlight_fg
+        }
+        if selected {
+            l.bold(e.display, name_fg)
+        } else {
+            l.text(e.display, name_fg)
+        }
+        if e.is_current {
+            l.text(" ", dim)
+            l.text("●", if selected { sel_fg } else { app.theme.list_match_fg })
+            if width > 44u64 {
+                l.text(" cwd", if selected { sel_fg } else { app.theme.list_match_fg })
+            }
         }
     } else {
-        frame.push_str(" Enter Select | Ctrl+D Del | Ctrl+R Rename | Ctrl+E Edit | Ctrl+T Theme | Ctrl+A About | Alt+M Move | Alt+P Panel | Esc Quit")
+        if selected {
+            l.bold("▌ ", app.theme.title_try)
+        } else {
+            l.text("  ", dim)
+        }
+        l.text("[", dim)
+        l.bold("+", if selected { sel_fg } else { app.theme.list_match_fg })
+        l.text("]  ", dim)
+        if left_has_date(width) { l.text("            ", dim) }
+        l.bold("Create new: ", if selected { sel_fg } else { app.theme.list_match_fg })
+        l.text(app.query, sel_fg)
     }
-    frame.push_str("\u{1b}[0m")
+    l.panel_end(border)
+    l
+}
+
+fn right_legend_h(app: App, inner_rows: u64) -> u64 {
+    if legend_on(app) && inner_rows >= 8u64 { 4u64 } else { 0u64 }
+}
+
+fn right_detail_row(mut l: Line, app: App, idx: u64, content_rows: u64, inner_w: u64) needs { std.sys.Clock, std.os.Libc } {
+    let label_fg = app.theme.search_title
+    let value_fg = app.theme.list_highlight_fg
+    let dim = app.theme.helpers_colors
+    let create_new = selected_is_new(app)
+    let has_sel = app.selected_index < app.filtered.len() && !create_new
+    if create_new {
+        if idx == 0u64 {
+            l.bold("Create new folder", app.theme.preview_title)
+        } else if idx == 1u64 {
+            l.bold(app.query, app.theme.list_match_fg)
+        } else if idx == 3u64 {
+            l.bold("NAME", label_fg)
+        } else if idx == 4u64 {
+            l.text(app.query, value_fg)
+        } else if idx == 6u64 {
+            l.text("Press Enter to create this folder.", dim)
+        } else if idx == 7u64 {
+            l.text("Ctrl+E creates and opens in editor.", dim)
+        }
+        return
+    }
+    if has_sel {
+        let e = app.filtered[app.selected_index]
+        if idx == 0u64 {
+            l.bold(e.display, app.theme.preview_title)
+        } else if idx == 1u64 {
+            if e.is_rust {
+                push_badge(mut l, "R", "Rust", app.theme.icon_rust, dim)
+                l.text(" ", dim)
+            }
+            if e.is_go {
+                push_badge(mut l, "G", "Go", app.theme.icon_go, dim)
+                l.text(" ", dim)
+            }
+            if e.is_python {
+                push_badge(mut l, "P", "Python", app.theme.icon_python, dim)
+                l.text(" ", dim)
+            }
+            if e.is_node {
+                push_badge(mut l, "N", "Node", app.theme.icon_mise, dim)
+                l.text(" ", dim)
+            }
+            if e.is_maven {
+                push_badge(mut l, "M", "Maven", app.theme.icon_maven, dim)
+                l.text(" ", dim)
+            }
+            if e.is_git {
+                push_badge(mut l, "g", "git", app.theme.icon_git, dim)
+                l.text(" ", dim)
+            }
+            if e.is_current {
+                push_badge(mut l, "●", "cwd", app.theme.list_match_fg, dim)
+            }
+        } else if idx == 3u64 {
+            l.bold("PATH", label_fg)
+        } else if idx == 4u64 {
+            l.text(try_rs.utils.join_path(app.base_path, e.name), value_fg)
+        } else if idx == 5u64 {
+            l.bold("MODIFIED", label_fg)
+        } else if idx == 6u64 {
+            l.text(date_of(e.modified_ns), value_fg)
+        } else if idx == 7u64 {
+            if app.query.len() > 0u64 {
+                l.bold("MATCH SCORE", label_fg)
+            } else if show_disk_on(app) {
+                l.bold("SIZE ON DISK", label_fg)
+            }
+        } else if idx == 8u64 {
+            if app.query.len() > 0u64 {
+                l.text("${num_str(e.score.to_u64())}", value_fg)
+            } else if show_disk_on(app) {
+                let full = try_rs.utils.join_path(app.base_path, e.name)
+                let mb = try_rs.utils.folder_size_mb(full)
+                l.text("${num_str(mb)} MB", value_fg)
+            }
+        } else if idx == 9u64 && app.query.len() > 0u64 && show_disk_on(app) {
+            l.bold("SIZE ON DISK", label_fg)
+        } else if idx == 10u64 && app.query.len() > 0u64 && show_disk_on(app) {
+            let full = try_rs.utils.join_path(app.base_path, e.name)
+            let mb = try_rs.utils.folder_size_mb(full)
+            l.text("${num_str(mb)} MB", value_fg)
+        }
+        return
+    }
+    if idx == 0u64 {
+        l.bold("Nothing selected", app.theme.preview_title)
+    } else if idx == 1u64 {
+        l.text("Type to search or create a folder.", dim)
+    } else if idx == 3u64 {
+        l.text("Enter creates when no folder matches.", dim)
+    } else if idx == 5u64 && app.base_path.len() > 0u64 {
+        l.bold("BASE PATH", label_fg)
+    } else if idx == 6u64 && app.base_path.len() > 0u64 {
+        l.text(app.base_path, value_fg)
+    }
+}
+
+fn right_legend_row(mut l: Line, app: App, li: u64, inner_w: u64) {
+    let dim = app.theme.helpers_colors
+    if li == 1u64 {
+        l.bold("LEGEND", app.theme.legends_title)
+    } else if li == 2u64 {
+        push_badge(mut l, "R", "Rust", app.theme.icon_rust, dim)
+        l.text("  ", dim)
+        push_badge(mut l, "G", "Go", app.theme.icon_go, dim)
+        l.text("  ", dim)
+        push_badge(mut l, "P", "Python", app.theme.icon_python, dim)
+        l.text("  ", dim)
+        push_badge(mut l, "N", "Node", app.theme.icon_mise, dim)
+    } else if li == 3u64 {
+        push_badge(mut l, "M", "Maven", app.theme.icon_maven, dim)
+        l.text("  ", dim)
+        push_badge(mut l, "g", "git", app.theme.icon_git, dim)
+        l.text("  ", dim)
+        push_badge(mut l, "●", "cwd", app.theme.list_match_fg, dim)
+        l.text("  ", dim)
+        push_badge(mut l, "d", "folder", app.theme.icon_folder, dim)
+    }
+}
+
+fn build_right_row(app: App, width: u64, y: u64, main_top: u64, main_bottom: u64) -> Line needs { std.sys.Clock, std.os.Libc } {
+    let bg = canvas_bg(app)
+    let l = line_new(width, bg)
+    let border = app.theme.preview_border
+    if y == main_top {
+        if selected_is_new(app) {
+            l.panel_top("Create", app.theme.preview_title, border)
+        } else {
+            l.panel_top("Preview", app.theme.preview_title, border)
+        }
+        return l
+    }
+    if y == main_bottom {
+        l.panel_bottom(border)
+        return l
+    }
+    let inner_rows = main_bottom - main_top - 1u64
+    let idx = y - main_top - 1u64
+    l.panel_begin(border)
+    l.set_bg(bg)
+    let legend_h = right_legend_h(app, inner_rows)
+    let content_rows = inner_rows - legend_h
+    let inner_w = if width > 2u64 { width - 2u64 } else { 0u64 }
+    if idx < content_rows {
+        right_detail_row(mut l, app, idx, content_rows, inner_w)
+    } else {
+        right_legend_row(mut l, app, idx - content_rows, inner_w)
+    }
+    l.panel_end(border)
+    l
+}
+
+fn push_hint(mut l: Line, key: str, desc: str, key_fg: tui.Color, dim: tui.Color) {
+    l.text("  ", dim)
+    l.bold(key, key_fg)
+    l.text(" ", dim)
+    l.text(desc, dim)
+}
+
+fn build_status(app: App, width: u64) -> Line {
+    let bg = canvas_bg(app)
+    let l = line_new(width, bg)
+    match app.status_message {
+        Option.Some { value } => {
+            l.bold(" ● ", app.theme.status_message)
+            l.text(value, app.theme.status_message)
+        }
+        Option.None {} => {
+            l.text(" ● ", app.theme.list_match_fg)
+            let counts = " ${num_str(app.filtered.len())}/${num_str(app.all_entries.len())} folders"
+            l.text(counts, app.theme.list_highlight_fg)
+            l.text("  ·  ", app.theme.helpers_colors)
+            if app.base_path.len() > 0u64 {
+                l.text(app.base_path, app.theme.helpers_colors)
+            } else {
+                l.text("(no directory)", app.theme.helpers_colors)
+            }
+            l.text("  ·  Tab ${num_str(app.active_tab + 1u64)}/${num_str(app.tries_dirs.len())}", app.theme.helpers_colors)
+        }
+    }
+    l.pad()
+    l
+}
+
+fn build_footer(app: App, width: u64) -> Line {
+    let bg = canvas_bg(app)
+    let l = line_new(width, bg)
+    let key = app.theme.search_title
+    let dim = app.theme.helpers_colors
+    if app.mode == 1u64 {
+        push_hint(mut l, "y", "delete", key, dim)
+        push_hint(mut l, "n / Esc", "cancel", key, dim)
+    } else if app.mode == 2u64 {
+        push_hint(mut l, "Enter", "confirm", key, dim)
+        push_hint(mut l, "Esc", "cancel", key, dim)
+        push_hint(mut l, "Backspace", "erase", key, dim)
+    } else if app.mode == 3u64 {
+        push_hint(mut l, "Up/Down", "preview", key, dim)
+        push_hint(mut l, "Enter", "save theme", key, dim)
+        push_hint(mut l, "Space", "transparent", key, dim)
+        push_hint(mut l, "Esc", "cancel", key, dim)
+    } else if app.mode == 4u64 {
+        push_hint(mut l, "Esc / Enter", "close about", key, dim)
+    } else if app.mode == 5u64 {
+        push_hint(mut l, "Up/Down", "target", key, dim)
+        push_hint(mut l, "Enter", "move folder", key, dim)
+        push_hint(mut l, "Esc", "cancel", key, dim)
+    } else if width >= 104u64 {
+        push_hint(mut l, "Enter", "open", key, dim)
+        push_hint(mut l, "Ctrl+D", "delete", key, dim)
+        push_hint(mut l, "Ctrl+R", "rename", key, dim)
+        push_hint(mut l, "Ctrl+E", "editor", key, dim)
+        push_hint(mut l, "Ctrl+T", "theme", key, dim)
+        push_hint(mut l, "Ctrl+A", "about", key, dim)
+        push_hint(mut l, "Alt+M", "move", key, dim)
+        push_hint(mut l, "Alt+P", "panel", key, dim)
+        push_hint(mut l, "Esc", "quit", key, dim)
+    } else if width >= 64u64 {
+        push_hint(mut l, "Enter", "open", key, dim)
+        push_hint(mut l, "^D", "del", key, dim)
+        push_hint(mut l, "^R", "rename", key, dim)
+        push_hint(mut l, "^E", "edit", key, dim)
+        push_hint(mut l, "^T", "theme", key, dim)
+        push_hint(mut l, "^A", "about", key, dim)
+        push_hint(mut l, "M-m", "move", key, dim)
+        push_hint(mut l, "Esc", "quit", key, dim)
+    } else {
+        push_hint(mut l, "Enter", "open", key, dim)
+        push_hint(mut l, "Esc", "quit", key, dim)
+    }
+    l.pad()
+    l
+}
+
+fn build_tiny_row(app: App, width: u64, row_idx: u64, list_rows: u64, scroll: u64) -> Line {
+    let bg = canvas_bg(app)
+    let l = line_new(width, bg)
+    let total = app.filtered.len() + (if app.show_new_option { 1u64 } else { 0u64 })
+    let idx = scroll + row_idx
+    if row_idx >= list_rows || idx >= total {
+        l.pad()
+        return l
+    }
+    let selected = idx == app.selected_index
+    if selected {
+        l.set_bg(Option.Some { value: app.theme.list_highlight_bg })
+    } else {
+        l.set_bg(bg)
+    }
+    let sel_fg = if selected { app.theme.list_selected_fg } else { app.theme.list_highlight_fg }
+    let dim = if selected { sel_fg } else { app.theme.helpers_colors }
+    if idx < app.filtered.len() {
+        let e = app.filtered[idx]
+        if selected { l.bold("> ", app.theme.title_try) } else { l.text("  ", dim) }
+        let (letter, icolor) = entry_icon(app, e)
+        l.text("[", dim)
+        l.bold(letter, icolor)
+        l.text("]  ", dim)
+        let name_fg = if selected { sel_fg } else if e.is_current { app.theme.list_match_fg } else { app.theme.list_highlight_fg }
+        if selected { l.bold(e.display, name_fg) } else { l.text(e.display, name_fg) }
+        if e.is_current { l.text(" ●", dim) }
+    } else {
+        if selected { l.bold("> ", app.theme.title_try) } else { l.text("  ", dim) }
+        l.bold("[+] Create new: ", if selected { sel_fg } else { app.theme.list_match_fg })
+        l.text(app.query, sel_fg)
+    }
+    l.pad()
+    l
+}
+
+fn draw_tiny(mut frame: std.bytes.Bytes, app: App, cols: u64, rows: u64) {
+    let header = build_header(app, cols)
+    push_line_at(mut frame, 1u64, 1u64, header)
+    if rows >= 2u64 {
+        let search = build_search_inline(app, cols)
+        push_line_at(mut frame, 2u64, 1u64, search)
+    }
+    if rows >= 5u64 {
+        let list_top = 3u64
+        let list_bottom = rows - 1u64
+        let list_rows = list_bottom - list_top + 1u64
+        let scroll: u64 = if app.selected_index >= list_rows { app.selected_index - list_rows + 1u64 } else { 0u64 }
+        for i in 0..list_rows {
+            let row = build_tiny_row(app, cols, i, list_rows, scroll)
+            push_line_at(mut frame, list_top + i, 1u64, row)
+        }
+    }
+    let footer = build_footer(app, cols)
+    push_line_at(mut frame, rows, 1u64, footer)
+}
+
+fn draw_full(mut frame: std.bytes.Bytes, app: App, cols: u64, rows: u64) needs { std.sys.Clock, std.os.Libc } {
+    let header = build_header(app, cols)
+    push_line_at(mut frame, 1u64, 1u64, header)
+    let search_h = if rows >= 16u64 { 3u64 } else { 1u64 }
+    if search_h == 3u64 {
+        let top = build_search_top(app, cols)
+        push_line_at(mut frame, 2u64, 1u64, top)
+        let mid = build_search_mid(app, cols)
+        push_line_at(mut frame, 3u64, 1u64, mid)
+        let bot = build_search_bottom(app, cols)
+        push_line_at(mut frame, 4u64, 1u64, bot)
+    } else {
+        let mid = build_search_inline(app, cols)
+        push_line_at(mut frame, 2u64, 1u64, mid)
+    }
+    let main_top = 1u64 + search_h + 1u64
+    let main_bottom = rows - 2u64
+    let list_rows = main_bottom - main_top - 3u64
+    let scroll: u64 = if app.selected_index >= list_rows { app.selected_index - list_rows + 1u64 } else { 0u64 }
+    let show_right = right_panel_enabled(app, cols)
+    let rw = if show_right { right_panel_width(app, cols) } else { 0u64 }
+    let lw = if show_right { cols - rw - 1u64 } else { cols }
+    let y = main_top
+    while y <= main_bottom {
+        let left = build_left_row(app, lw, y, main_top, main_bottom, scroll, list_rows)
+        frame_at(mut frame, y, 1u64)
+        frame.push_bytes(left.buf.view_of())
+        if show_right {
+            frame.push_str("\u{1b}[0m")
+            frame.push_byte(32u8)
+            let right = build_right_row(app, rw, y, main_top, main_bottom)
+            frame.push_bytes(right.buf.view_of())
+        }
+        frame.push_str("\u{1b}[0m")
+        y = y + 1u64
+    }
+    let status = build_status(app, cols)
+    push_line_at(mut frame, rows - 1u64, 1u64, status)
+    let footer = build_footer(app, cols)
+    push_line_at(mut frame, rows, 1u64, footer)
+}
+
+fn popup_rect(cols: u64, rows: u64, want_w: u64, want_h: u64) -> (u64, u64, u64, u64) {
+    let w = if cols > 6u64 { min_u64(cols - 4u64, want_w) } else { cols }
+    if w < 4u64 && cols >= 4u64 { w = 4u64 }
+    let h = if rows > 4u64 { min_u64(rows - 2u64, want_h) } else { rows }
+    if h < 3u64 && rows >= 3u64 { h = 3u64 }
+    let col = if cols > w { (cols - w) / 2u64 + 1u64 } else { 1u64 }
+    let row = if rows > h { (rows - h) / 2u64 + 1u64 } else { 1u64 }
+    (col, row, w, h)
+}
+
+fn popup_row(app: App, w: u64) -> Line {
+    line_new(w, Option.Some { value: app.theme.popup_bg })
+}
+
+fn draw_delete_popup(mut frame: std.bytes.Bytes, app: App, cols: u64, rows: u64) {
+    let (col, row0, w, h) = popup_rect(cols, rows, 54u64, 7u64)
+    let name: str = if app.selected_index < app.filtered.len() && !selected_is_new(app) {
+        app.filtered[app.selected_index].name.clone()
+    } else {
+        ""
+    }
+    let border = app.theme.preview_border
+    for i in 0..h {
+        let l = popup_row(app, w)
+        if i == 0u64 {
+            l.panel_top("Delete folder", app.theme.title_rs, border)
+        } else if i + 1u64 == h {
+            l.panel_bottom(border)
+        } else {
+            l.panel_begin(border)
+            let inner = i - 1u64
+            if inner == 1u64 {
+                l.bold("Delete '", app.theme.popup_text)
+                l.bold(name, app.theme.title_rs)
+                l.bold("'?", app.theme.popup_text)
+            } else if inner == 2u64 {
+                l.text("This folder and its contents will be removed.", app.theme.helpers_colors)
+            } else if inner == 4u64 {
+                l.text("[", app.theme.helpers_colors)
+                l.bold("y", app.theme.title_rs)
+                l.text("] Delete    ", app.theme.popup_text)
+                l.text("[", app.theme.helpers_colors)
+                l.bold("n", app.theme.search_title)
+                l.text("] Cancel", app.theme.popup_text)
+            }
+            l.panel_end(border)
+        }
+        push_line_at(mut frame, row0 + i, col, l)
+    }
+}
+
+fn draw_rename_popup(mut frame: std.bytes.Bytes, app: App, cols: u64, rows: u64) {
+    let (col, row0, w, h) = popup_rect(cols, rows, 58u64, 7u64)
+    let border = app.theme.preview_border
+    for i in 0..h {
+        let l = popup_row(app, w)
+        if i == 0u64 {
+            l.panel_top("Rename folder", app.theme.search_title, border)
+        } else if i + 1u64 == h {
+            l.panel_bottom(border)
+        } else {
+            l.panel_begin(border)
+            let inner = i - 1u64
+            if inner == 1u64 {
+                l.bold("New name", app.theme.search_title)
+            } else if inner == 2u64 {
+                let hi = Option.Some { value: app.theme.list_highlight_bg }
+                l.set_bg(hi)
+                l.bold(" ${app.rename_input}", app.theme.list_selected_fg)
+                l.bold("▌", app.theme.list_selected_fg)
+                if w > 2u64 { l.fill_to(w - 1u64) }
+            } else if inner == 4u64 {
+                l.text("Enter confirm   Esc cancel   Backspace erase", app.theme.helpers_colors)
+            }
+            l.panel_end(border)
+        }
+        push_line_at(mut frame, row0 + i, col, l)
+    }
+}
+
+fn draw_move_popup(mut frame: std.bytes.Bytes, app: App, cols: u64, rows: u64) {
+    let n = app.tries_dirs.len()
+    let want_h = if n + 6u64 < rows { n + 6u64 } else { 18u64 }
+    let h_want = if want_h < 7u64 { 7u64 } else { want_h }
+    let (col, row0, w, h) = popup_rect(cols, rows, 58u64, h_want)
+    let name: str = if app.selected_index < app.filtered.len() && !selected_is_new(app) {
+        app.filtered[app.selected_index].name.clone()
+    } else {
+        ""
+    }
+    let border = app.theme.preview_border
+    let inner_rows = if h > 2u64 { h - 2u64 } else { 0u64 }
+    let hint_idx = if inner_rows > 0u64 { inner_rows - 1u64 } else { 0u64 }
+    let list_rows = if inner_rows > 4u64 { inner_rows - 4u64 } else { 0u64 }
+    let scroll: u64 = if list_rows > 0u64 && app.move_target >= list_rows {
+        app.move_target - list_rows + 1u64
+    } else {
+        0u64
+    }
+    for i in 0..h {
+        let l = popup_row(app, w)
+        if i == 0u64 {
+            l.panel_top("Move folder", app.theme.title_try, border)
+        } else if i + 1u64 == h {
+            l.panel_bottom(border)
+        } else {
+            l.panel_begin(border)
+            let inner = i - 1u64
+            if inner == 1u64 {
+                l.text("Move ", app.theme.popup_text)
+                l.bold(name, app.theme.title_try)
+                l.text(" to:", app.theme.popup_text)
+            } else if inner == hint_idx && inner_rows > 4u64 {
+                l.text("Up/Down choose   Enter move   Esc cancel", app.theme.helpers_colors)
+            } else if inner >= 3u64 && inner < hint_idx {
+                let idx = scroll + (inner - 3u64)
+                if idx < n {
+                    if idx == app.move_target {
+                        l.set_bg(Option.Some { value: app.theme.list_highlight_bg })
+                        l.bold(" › ", app.theme.title_try)
+                        l.bold(app.tries_dirs[idx], app.theme.list_selected_fg)
+                        if idx == app.active_tab {
+                            l.text("  (current)", app.theme.helpers_colors)
+                        }
+                    } else {
+                        l.set_bg(Option.Some { value: app.theme.popup_bg })
+                        l.text("   ", app.theme.popup_text)
+                        if idx == app.active_tab {
+                            l.text(app.tries_dirs[idx], app.theme.helpers_colors)
+                            l.text("  (current)", app.theme.helpers_colors)
+                        } else {
+                            l.text(app.tries_dirs[idx], app.theme.popup_text)
+                        }
+                    }
+                }
+            }
+            l.panel_end(border)
+        }
+        push_line_at(mut frame, row0 + i, col, l)
+    }
+}
+
+fn draw_about_popup(mut frame: std.bytes.Bytes, app: App, cols: u64, rows: u64) {
+    let (col, row0, w, h) = popup_rect(cols, rows, 64u64, 9u64)
+    let border = app.theme.preview_border
+    for i in 0..h {
+        let l = popup_row(app, w)
+        if i == 0u64 {
+            l.panel_top("About", app.theme.title_try, border)
+        } else if i + 1u64 == h {
+            l.panel_bottom(border)
+        } else {
+            l.panel_begin(border)
+            let inner = i - 1u64
+            if inner == 1u64 {
+                l.bold("try", app.theme.title_try)
+                l.bold("-rs", app.theme.title_rs)
+                l.text("  temporary workspace manager", app.theme.helpers_colors)
+            } else if inner == 3u64 {
+                l.text("A fast temporary-project picker for the shell.", app.theme.popup_text)
+            } else if inner == 4u64 {
+                l.text("Ported to Blood  ·  Version 0.1.0", app.theme.helpers_colors)
+            } else if inner == 6u64 {
+                l.text("Esc / Enter / q to close", app.theme.helpers_colors)
+            }
+            l.panel_end(border)
+        }
+        push_line_at(mut frame, row0 + i, col, l)
+    }
+}
+
+fn draw_theme_popup(mut frame: std.bytes.Bytes, app: App, cols: u64, rows: u64) {
+    let n = app.available_themes.len()
+    let want = if n + 5u64 < rows { n + 5u64 } else { 20u64 }
+    let h_want = if want < 8u64 { 8u64 } else { want }
+    let (col, row0, w, h) = popup_rect(cols, rows, 64u64, h_want)
+    let border = app.theme.preview_border
+    let inner_rows = if h > 2u64 { h - 2u64 } else { 0u64 }
+    let list_rows = if inner_rows > 3u64 { inner_rows - 3u64 } else { 0u64 }
+    let mid = list_rows / 2u64
+    let start: u64 = 0u64
+    if list_rows > 0u64 && app.theme_index > mid {
+        start = app.theme_index - mid
+    }
+    if list_rows > 0u64 && n > list_rows {
+        let max_start = n - list_rows
+        if start > max_start { start = max_start }
+    }
+    let transparent = app.transparent_background ?? false
+    for i in 0..h {
+        let l = popup_row(app, w)
+        if i == 0u64 {
+            l.panel_top("Select Theme", app.theme.search_title, border)
+        } else if i + 1u64 == h {
+            l.panel_bottom(border)
+        } else {
+            l.panel_begin(border)
+            let inner = i - 1u64
+            if inner < list_rows {
+                let idx = start + inner
+                if idx < n {
+                    let t = app.available_themes[idx]
+                    let selected = idx == app.theme_index
+                    if selected {
+                        l.set_bg(Option.Some { value: app.theme.list_highlight_bg })
+                    } else {
+                        l.set_bg(Option.Some { value: app.theme.popup_bg })
+                    }
+                    let row_fg = if selected { app.theme.list_selected_fg } else { app.theme.popup_text }
+                    if selected {
+                        l.bold(" › ", app.theme.title_try)
+                    } else {
+                        l.text("   ", app.theme.helpers_colors)
+                    }
+                    l.text(num_str(idx + 1u64), app.theme.helpers_colors)
+                    l.text("  ", app.theme.helpers_colors)
+                    if selected {
+                        l.bold(t.name, row_fg)
+                    } else {
+                        l.text(t.name, row_fg)
+                    }
+                    let sw_w = 7u64
+                    if w > sw_w + 4u64 {
+                        l.fill_to(w - 1u64 - sw_w)
+                        l.text(" ", row_fg)
+                        l.bold("■", t.icon_rust)
+                        l.bold("■", t.icon_flutter)
+                        l.bold("■", t.icon_python)
+                        l.bold("■", t.icon_git)
+                    }
+                }
+            } else if inner == list_rows + 1u64 {
+                l.text(" Transparent background: ", app.theme.popup_text)
+                if transparent {
+                    l.bold("[x]", app.theme.list_match_fg)
+                } else {
+                    l.text("[ ]", app.theme.helpers_colors)
+                }
+                l.text("  (Space toggles)", app.theme.helpers_colors)
+            } else if inner == list_rows + 2u64 {
+                l.text("Up/Down preview   Enter save   Esc cancel", app.theme.helpers_colors)
+            }
+            l.panel_end(border)
+        }
+        push_line_at(mut frame, row0 + i, col, l)
+    }
 }
 
 fn App.draw(mut app: App, mut host: terminal.Host) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Clock } {
     let ws = host.size()
     if ws.ws_col > 0u16 { app.cols = ws.ws_col.to_u32() }
     if ws.ws_row > 0u16 { app.rows = ws.ws_row.to_u32() }
-    let cols: u64 = app.cols.to_u64()
-    let rows: u64 = app.rows.to_u64()
-    let frame = std.bytes.Bytes.with_capacity(cols * rows * 8u64 + 512u64)
-    frame.push_str("\u{1b}[H")
-    if app.mode == 3u64 {
-        push_header(mut frame, app, " Select Theme ")
-        let start: u64 = if app.theme_index > rows / 2u64 { app.theme_index - rows / 2u64 } else { 0u64 }
-        let shown: u64 = 0u64
-        for i in 0..app.available_themes.len() {
-            if i >= start && shown + 6u64 < rows {
-                let t = app.available_themes[i]
-                if i == app.theme_index {
-                    frame.push_str(ansi_bg(app.theme.list_highlight_bg))
-                    frame.push_str(ansi_fg(app.theme.list_selected_fg))
-                    frame.push_str(">> ")
-                } else {
-                    frame.push_str("\u{1b}[0m")
-                    frame.push_str(ansi_fg(app.theme.list_highlight_fg))
-                    frame.push_str("   ")
-                }
-                frame.push_str(t.name.clone())
-                frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
-                shown = shown + 1u64
-            }
-        }
-        frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
-        frame.push_str(ansi_fg(app.theme.popup_text))
-        frame.push_str(if app.transparent_background is Option.Some { " [x] Transparent Background (Space to toggle)" } else { " [ ] Transparent Background (Space to toggle)" })
-        frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
-        push_footer(mut frame, app)
-        frame.push_str("\u{1b}[J")
-        let _ok = host.write(frame.view_of())
-        return
+    let cols: u64 = if app.cols > 0u32 { app.cols.to_u64() } else { 80u64 }
+    let rows: u64 = if app.rows > 0u32 { app.rows.to_u64() } else { 24u64 }
+    let frame = std.bytes.Bytes.with_capacity(cols * rows * 12u64 + 1024u64)
+    frame.push_str("\u{1b}[0m\u{1b}[2J")
+    if rows < 12u64 || cols < 44u64 {
+        draw_tiny(mut frame, app, cols, rows)
+    } else {
+        draw_full(mut frame, app, cols, rows)
     }
-    push_header(mut frame, app, "")
-    let list_rows: u64 = if rows > 5u64 { rows - 5u64 } else { 1u64 }
-    let total_rows = app.filtered.len() + (if app.show_new_option { 1u64 } else { 0u64 })
-    let scroll: u64 = if app.selected_index >= list_rows { app.selected_index - list_rows + 1u64 } else { 0u64 }
-    let end_row: u64 = if scroll + list_rows < total_rows { scroll + list_rows } else { total_rows }
-    let drawn: u64 = 0u64
-    for i in scroll..end_row {
-        let selected = i == app.selected_index
-        if i < app.filtered.len() {
-            let e = app.filtered[i].clone()
-            if selected {
-                frame.push_str(ansi_bg(app.theme.list_highlight_bg))
-                frame.push_str(ansi_fg(app.theme.list_selected_fg))
-                frame.push_str("> ")
-            } else {
-                frame.push_str("\u{1b}[0m")
-                let fg: tui.Color = if e.is_current { app.theme.list_match_fg } else { app.theme.list_date }
-                frame.push_str(ansi_fg(fg))
-                frame.push_str("  ")
-            }
-            frame.push_str("[")
-            frame.push_str(icon_for(e.clone()))
-            frame.push_str("] ")
-            frame.push_str(date_of(e.modified_ns))
-            frame.push_str("  ")
-            frame.push_str(clip_to(e.display.clone(), if cols > 30u64 { cols - 30u64 } else { 10u64 }))
-            if e.is_current { frame.push_str(" (cwd)") }
-        } else {
-            if selected {
-                frame.push_str(ansi_bg(app.theme.list_highlight_bg))
-                frame.push_str(ansi_fg(app.theme.list_selected_fg))
-                frame.push_str("> ")
-            } else {
-                frame.push_str("\u{1b}[0m")
-                frame.push_str(ansi_fg(app.theme.list_match_fg))
-                frame.push_str("  ")
-            }
-            frame.push_str("[+] Create new: ")
-            frame.push_str(app.query)
-            frame.push_str(" ")
-        }
-        frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
-        drawn = drawn + 1u64
-    }
-    while drawn < list_rows {
-        frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
-        drawn = drawn + 1u64
+    if app.mode == 1u64 {
+        draw_delete_popup(mut frame, app, cols, rows)
+    } else if app.mode == 2u64 {
+        draw_rename_popup(mut frame, app, cols, rows)
+    } else if app.mode == 3u64 {
+        draw_theme_popup(mut frame, app, cols, rows)
+    } else if app.mode == 4u64 {
+        draw_about_popup(mut frame, app, cols, rows)
+    } else if app.mode == 5u64 {
+        draw_move_popup(mut frame, app, cols, rows)
     }
     frame.push_str("\u{1b}[0m")
-    frame.push_str(ansi_fg(app.theme.preview_title))
-    frame.push_str("\u{1b}[K")
-    match selected_entry(app) {
-        Option.Some { value } => {
-            frame.push_str(" Path: ")
-            frame.push_str(clip_to(try_rs.utils.join_path(app.base_path.clone(), value.name.clone()), cols))
-        }
-        Option.None {} => {
-            frame.push_str(" Search: ")
-            frame.push_str(app.query.clone())
-            frame.push_str("   (Enter creates when no match)")
-        }
-    }
-    frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
-    if app.mode == 1u64 {
-        frame.push_str(ansi_bg(app.theme.popup_bg))
-        frame.push_str(ansi_fg(app.theme.popup_text))
-        frame.push_str(" WARNING Delete '")
-        match selected_entry(app) {
-            Option.Some { value } => frame.push_str(value.name.clone()),
-            Option.None {} => {}
-        }
-        frame.push_str("'? (y/n) ")
-        frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
-    } else if app.mode == 4u64 {
-        frame.push_str(ansi_fg(app.theme.popup_text))
-        frame.push_str(" About: try-rs workspace manager ported to Blood. Version 0.1.0.")
-        frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
-    } else {
-        frame.push_str("\u{1b}[K\r\n")
-    }
-    if app.mode == 2u64 {
-        frame.push_str(ansi_bg(app.theme.popup_bg))
-        frame.push_str(ansi_fg(app.theme.popup_text))
-        frame.push_str(" Rename: ")
-        frame.push_str(app.rename_input.clone())
-        frame.push_str("_ ")
-        frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
-    } else {
-        frame.push_str("\u{1b}[K\r\n")
-    }
-    push_footer(mut frame, app)
-    frame.push_str("\u{1b}[J")
     let _ok = host.write(frame.view_of())
 }
 

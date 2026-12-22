@@ -35,6 +35,71 @@ test "shell quoting" {
     assert try_rs.utils.quote_shell_path("plain", "nu") == "r##'plain'##"
 }
 
+test "shell detection hints" {
+    match try_rs.shell.shell_from_hint("C:\\Program Files\\Git\\usr\\bin\\bash.exe") {
+        Option.Some { value } => assert value == "bash"
+        Option.None {} => assert false
+    }
+    match try_rs.shell.shell_from_hint("/usr/bin/zsh") {
+        Option.Some { value } => assert value == "zsh"
+        Option.None {} => assert false
+    }
+    match try_rs.shell.shell_from_hint("/usr/bin/fish") {
+        Option.Some { value } => assert value == "fish"
+        Option.None {} => assert false
+    }
+    match try_rs.shell.shell_from_hint("pwsh") {
+        Option.Some { value } => assert value == "powershell"
+        Option.None {} => assert false
+    }
+    match try_rs.shell.shell_from_hint("C:\\Windows\\System32\\cmd.exe") {
+        Option.Some { value } => assert value == "powershell"
+        Option.None {} => assert false
+    }
+    match try_rs.shell.shell_from_hint("/opt/nushell/nu") {
+        Option.Some { value } => assert value == "nu"
+        Option.None {} => assert false
+    }
+    match try_rs.shell.shell_from_hint("nonsense") {
+        Option.Some { .. } => assert false
+        Option.None {} => {}
+    }
+}
+
+test "shell wrappers embed fallback binary" {
+    let exe: Option<str> = Option.Some { value: "C:\\tools\\try-rs-blood.exe" }
+    let bash = try_rs.shell.render_shell_content("bash", exe)
+    assert bash.contains("if [ -x 'C:\\tools\\try-rs-blood.exe' ]; then")
+    assert bash.contains("type -P try-rs")
+    assert bash.contains("TRY_RS_SHELL=bash")
+    assert bash.contains("command \"$$bin\"")
+    let zsh = try_rs.shell.render_shell_content("zsh", exe)
+    assert zsh.contains("if [ -x 'C:\\tools\\try-rs-blood.exe' ]; then")
+    assert zsh.contains("whence -p try-rs")
+    assert zsh.contains("TRY_RS_SHELL=zsh")
+    let fish = try_rs.shell.render_shell_content("fish", exe)
+    assert fish.contains("if test -x 'C:\\\\tools\\\\try-rs-blood.exe'")
+    assert fish.contains("command -q try-rs")
+    assert fish.contains("TRY_RS_SHELL=fish")
+    let ps = try_rs.shell.render_shell_content("powershell", exe)
+    assert ps.contains("Test-Path -LiteralPath 'C:\\tools\\try-rs-blood.exe' -PathType Leaf")
+    assert ps.contains("TRY_RS_SHELL = 'powershell'")
+    let nu = try_rs.shell.render_shell_content("nu", exe)
+    assert nu.contains("TRY_RS_SHELL: \"nu\"")
+    let plain = try_rs.shell.render_shell_content("bash", Option.None {})
+    assert plain.contains("command try-rs")
+    assert plain.contains("TRY_RS_SHELL=bash")
+}
+
+test "direct invocation hint" {
+    let bash_hint = try_rs.shell.direct_invocation_hint("bash")
+    assert bash_hint.contains("Shell integration not active")
+    assert bash_hint.contains("try-rs --setup-stdout bash")
+    let ps_hint = try_rs.shell.direct_invocation_hint("powershell")
+    assert ps_hint.contains("Shell integration not active")
+    assert ps_hint.contains("try-rs --setup powershell")
+}
+
 test "date prefix extraction" {
     let fmt: Option<str> = Option.Some { value: "%Y-%m-%d" }
     match try_rs.utils.extract_prefix_date_with_format("2026-12-23_my_idea", fmt) {
