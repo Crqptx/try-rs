@@ -1,0 +1,406 @@
+namespace try_rs.shell
+
+fn out(text: str) needs { std.os.Libc } {
+    let _ = try { std.os.print(text)?; true } catch { std.os.Errno { .. } => false }
+}
+
+fn err(text: str) needs { std.os.Libc } {
+    let _ = try { std.os.eprint(text)?; true } catch { std.os.Errno { .. } => false }
+}
+
+pub fn normalize_shell(name: str) -> str {
+    let low = try_rs.utils.to_ascii_lower(name)
+    let b: [u8] = low
+    let s = ""
+    for i in 0..b.len() {
+        let c: u8 = b[i]
+        if c != 45u8 && c != 95u8 && c != 32u8 {
+            s.push(std.text.from_scalar(c.to_u32()))
+        }
+    }
+    if s == "fish" { "fish" }
+    else if s == "zsh" { "zsh" }
+    else if s == "bash" { "bash" }
+    else if s == "nu" || s == "nushell" { "nu" }
+    else if s == "powershell" || s == "pwsh" { "powershell" }
+    else { s }
+}
+
+fn fish_picker_function() -> str {
+    r#"function try-rs-picker
+    set picker_args --inline-picker
+    if set -q TRY_RS_PICKER_HEIGHT
+        set picker_args $picker_args --inline-height $TRY_RS_PICKER_HEIGHT
+    end
+    set command (TRY_RS_SHELL=fish command try-rs $picker_args | string collect; test $pipestatus[1] -eq 0)
+    set command_status $status
+    if test $command_status -ne 0; return $command_status; end
+    if test -n "$command"; eval $command; end
+end
+"#
+}
+
+fn fish_wrapper() -> str {
+    r#"function try-rs
+    for arg in $argv
+        if string match -q -- '--help' $arg; or contains -- $arg -h --version -V --setup --setup-stdout --setup-clear --completions
+            command try-rs $argv; return
+        end
+    end
+    set command (TRY_RS_SHELL=fish command try-rs $argv | string collect; test $pipestatus[1] -eq 0)
+    set command_status $status
+    if test $command_status -ne 0; return $command_status; end
+    if test -n "$command"; eval $command; end
+end
+"#
+}
+
+fn bash_wrapper() -> str {
+    r#"try-rs() {
+    for arg in "$@"; do
+        case "$arg" in
+            -h|--help|-V|--version|--setup|--setup-stdout|--setup-clear|--completions) command try-rs "$@"; return ;;
+        esac
+    done
+    local output
+    output=$(TRY_RS_SHELL=bash command try-rs "$@") || return $?
+    if [ -n "$output" ]; then eval "$output"; fi
+}
+"#
+}
+
+fn zsh_wrapper() -> str {
+    r#"try-rs() {
+    for arg in "$@"; do
+        case "$arg" in
+            -h|--help|-V|--version|--setup|--setup-stdout|--setup-clear|--completions) command try-rs "$@"; return ;;
+        esac
+    done
+    local output
+    output=$(TRY_RS_SHELL=zsh command try-rs "$@") || return $?
+    if [ -n "$output" ]; then eval "$output"; fi
+}
+"#
+}
+
+fn powershell_wrapper() -> str {
+    r#"function global:try-rs {
+    $binaryName = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { 'try-rs.exe' } else { 'try-rs' }
+    $binary = (Get-Command $binaryName -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    foreach ($a in $args) {
+        if ($a -in @('-h', '--help', '-V', '--version', '--setup', '--setup-stdout', '--setup-clear', '--completions')) {
+            & $binary @args; return
+        }
+    }
+    $tempFile = [System.IO.Path]::GetTempFileName()
+    try {
+        $env:TRY_RS_SHELL = 'powershell'
+        $previousEncoding = [Console]::OutputEncoding
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        & $binary @args > $tempFile
+        $commandStatus = $LASTEXITCODE
+        [Console]::OutputEncoding = $previousEncoding
+        $command = Get-Content $tempFile -Raw
+        if ($commandStatus -eq 0 -and $command) { Invoke-Expression $command.Trim() }
+        else { $global:LASTEXITCODE = $commandStatus }
+    } finally {
+        Remove-Item $tempFile -ErrorAction SilentlyContinue
+    }
+}
+"#
+}
+
+fn nu_wrapper() -> str {
+    r#"def --env --wrapped try-rs [...args: string] {
+    let all_args = $args
+    if ($all_args | any { |arg| $arg in ['-h' '--help' '-V' '--version' '--setup' '--setup-stdout' '--setup-clear' '--completions'] }) {
+        ^try-rs ...$all_args
+        return
+    }
+    let output = (with-env { TRY_RS_SHELL: "nu" } { ^try-rs ...$all_args } | str trim)
+    if ($output | is-not-empty) {
+        if ($output | str starts-with "cd ") {
+            let path = ($output | str replace --regex '^cd ' '')
+            if ($path | path exists) { cd $path }
+        } else { nu -c $output }
+    }
+}
+"#
+}
+
+fn fish_completions() -> str {
+    r#"complete -c try-rs -f -a '(for p in (string split "," -- $TRY_PATH); if test -z "$p"; set p $HOME/work/tries; end; for d in $p/*; if test -d $d; basename $d; end; end)'
+"#
+}
+
+fn bash_completions() -> str {
+    r#"_try_rs_complete() {
+    local cur="${COMP_WORDS[COMP_CWORD]}"
+    local tries_path="${TRY_PATH:-$HOME/work/tries}"
+    local dirs=""
+    for p in $tries_path; do
+        if [ -d "$p" ]; then dirs="$dirs $(find "$p" -mindepth 1 -maxdepth 1 -type d -printf '%f ' 2>/dev/null)"; fi
+    done
+    COMPREPLY=($(compgen -W "$dirs" -- "$cur"))
+}
+complete -o default -F _try_rs_complete try-rs
+"#
+}
+
+fn zsh_completions() -> str {
+    r#"_try_rs_complete() {
+    local dirs=() p
+    for p in ${(s:,:)${TRY_PATH:-$HOME/work/tries}}; do
+        [[ -d $p ]] && dirs+=($p/*(N:t))
+    done
+    compadd -a dirs
+}
+compdef _try_rs_complete try-rs
+"#
+}
+
+fn nu_completions() -> str {
+    r#"let paths = ($env.TRY_PATH? | default ($env.HOME | path join "work" "tries")) | split row ','
+$paths | each { |p| if ($p | path exists) { ls $p | where type == dir | get name | each { |x| { value: ($x | path basename) } } } else { [] } } | flatten
+"#
+}
+
+fn powershell_completions() -> str {
+    r#"Register-ArgumentCompleter -Native -CommandName try-rs -ScriptBlock {
+    param($wordToComplete, $commandAst, $cursorPosition)
+    $paths = $env:TRY_PATH
+    if (-not $paths) { $paths = Join-Path $env:USERPROFILE 'work\tries' }
+    foreach ($p in ($paths -split ',')) {
+        if (Test-Path $p) {
+            Get-ChildItem -Directory $p | Where-Object { $_.Name -like "$wordToComplete*" } | ForEach-Object {
+                [System.Management.Automation.CompletionResult]::new($_.Name, $_.Name, 'ParameterValue', $_.Name)
+            }
+        }
+    }
+}
+"#
+}
+
+fn completions_for(shell: str) -> str {
+    if shell == "fish" { fish_completions() }
+    else if shell == "bash" { bash_completions() }
+    else if shell == "zsh" { zsh_completions() }
+    else if shell == "nu" { nu_completions() }
+    else if shell == "powershell" { powershell_completions() }
+    else { "" }
+}
+
+pub fn get_shell_content(shell_raw: str) -> str {
+    let sh = normalize_shell(shell_raw)
+    let comp = completions_for(sh.clone())
+    let result = ""
+    if sh == "fish" {
+        result.push(fish_wrapper())
+        result.push("\n")
+        result.push(fish_picker_function())
+        result.push("\n")
+        result.push(comp)
+    } else if sh == "bash" {
+        result.push(bash_wrapper())
+        result.push("\n")
+        result.push(comp)
+    } else if sh == "zsh" {
+        result.push(zsh_wrapper())
+        result.push("\n")
+        result.push(comp)
+    } else if sh == "powershell" {
+        result.push(powershell_wrapper())
+        result.push("\n")
+        result.push(comp)
+    } else if sh == "nu" {
+        result.push(nu_wrapper())
+        result.push("\n")
+        result.push(comp)
+    }
+    result
+}
+
+pub fn get_shell_integration_path(shell_raw: str) -> str needs { std.sys.Env } {
+    let sh = normalize_shell(shell_raw)
+    let config_dir = if sh == "fish" {
+        try_rs.config.get_base_config_dir()
+    } else {
+        try_rs.config.get_config_dir()
+    }
+    if sh == "fish" {
+        let home: str = match config_home() { Option.Some { value } => value, Option.None {} => "." }
+        try_rs.utils.join_path(try_rs.utils.join_path(home, "fish"), "functions")
+    } else if sh == "zsh" {
+        try_rs.utils.join_path(config_dir, "try-rs.zsh")
+    } else if sh == "bash" {
+        try_rs.utils.join_path(config_dir, "try-rs.bash")
+    } else if sh == "powershell" {
+        try_rs.utils.join_path(config_dir, "try-rs.ps1")
+    } else if sh == "nu" {
+        try_rs.utils.join_path(config_dir, "try-rs.nu")
+    } else {
+        try_rs.utils.join_path(config_dir, "try-rs.sh")
+    }
+}
+
+fn config_home() -> Option<str> needs { std.sys.Env } {
+    let v: str = try { std.os.env("XDG_CONFIG_HOME")? } catch { std.NotFound { .. } => return Option.None {} }
+    if v.len() > 0u64 { Option.Some { value: v } } else { Option.None {} }
+}
+
+fn append_source_to_rc(rc_path: str, source_cmd: str) needs { std.sys.Fs, std.sys.Env, std.os.Libc } {
+    let existing: str = match try_rs.utils.read_text(rc_path.clone()) {
+        Option.Some { value } => value,
+        Option.None {} => "",
+    }
+    if existing.contains(source_cmd.clone()) { return }
+    let marker = "# try-rs integration"
+    let out: str = ""
+    let lines = existing.lines()
+    let mut_skip: bool = false
+    for line in lines {
+        if line == marker {
+            out.push(marker)
+            out.push("\n")
+            mut_skip = true
+        } else if mut_skip {
+            out.push(source_cmd)
+            out.push("\n")
+            mut_skip = false
+        } else {
+            out.push(line.clone())
+            out.push("\n")
+        }
+    }
+    if !existing.contains(marker.clone()) {
+        if out.len() > 0u64 && !out.ends_with("\n") { out.push("\n") }
+        out.push(marker)
+        out.push("\n")
+        out.push(source_cmd)
+        out.push("\n")
+    }
+    let parent = try_rs.utils.dir_name(rc_path.clone())
+    if parent.len() > 0u64 { try_rs.utils.make_dir_all(parent) }
+    try_rs.utils.write_text(rc_path, out)
+}
+
+fn remove_source_from_rc(rc_path: str) needs { std.sys.Fs, std.os.Libc } {
+    let existing: str = match try_rs.utils.read_text(rc_path.clone()) {
+        Option.Some { value } => value,
+        Option.None {} => return,
+    }
+    if !existing.contains("try-rs") { return }
+    let out: str = ""
+    let marker = "# try-rs integration"
+    let mut_skip: bool = false
+    for line in existing.lines() {
+        if line == marker {
+            mut_skip = true
+        } else if mut_skip {
+            mut_skip = false
+        } else if (line.trim().starts_with("source ") || line.trim().starts_with(". "))
+            && line.contains("try-rs") {
+        } else {
+            out.push(line.clone())
+            out.push("\n")
+        }
+    }
+    try_rs.utils.write_text(rc_path, out)
+}
+
+fn quote_source(path: str) -> str {
+    if path.contains(" ") {
+        let s: str = "\""
+        s.push(path)
+        s.push("\"")
+        s
+    } else {
+        path.clone()
+    }
+}
+
+fn write_integration(sh: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let file_path = get_shell_integration_path(sh.clone())
+    let parent = try_rs.utils.dir_name(file_path.clone())
+    if parent.len() > 0u64 { try_rs.utils.make_dir_all(parent) }
+    try_rs.utils.write_text(file_path.clone(), get_shell_content(sh.clone()))
+    err("Integration written to ${file_path}\n")
+}
+
+pub fn setup_shell(shell_raw: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let sh = normalize_shell(shell_raw)
+    let file_path = get_shell_integration_path(sh.clone())
+    let parent = try_rs.utils.dir_name(file_path.clone())
+    if parent.len() > 0u64 { try_rs.utils.make_dir_all(parent) }
+    try_rs.utils.write_text(file_path.clone(), get_shell_content(sh.clone()))
+    let home: str = match home_dir() { Option.Some { value } => value, Option.None {} => "." }
+    if sh == "bash" {
+        let quoted = quote_source(file_path.clone())
+        let source_cmd = "source ${quoted}"
+        append_source_to_rc(try_rs.utils.join_path(home.clone(), ".bashrc"), source_cmd)
+    } else if sh == "zsh" {
+        let quoted = quote_source(file_path.clone())
+        let source_cmd = "source ${quoted}"
+        append_source_to_rc(try_rs.utils.join_path(home.clone(), ".zshrc"), source_cmd)
+    } else if sh == "powershell" {
+        let profile = try_rs.utils.join_path(try_rs.utils.join_path(try_rs.utils.join_path(home.clone(), "Documents"), "PowerShell"), "Microsoft.PowerShell_profile.ps1")
+        let quoted = quote_source(file_path.clone())
+        let source_cmd = ". ${quoted}"
+        append_source_to_rc(profile, source_cmd)
+    } else if sh == "nu" {
+        let nu_config = try_rs.utils.join_path(try_rs.utils.join_path(try_rs.utils.join_path(home.clone(), ".config"), "nushell"), "config.nu")
+        let quoted = quote_source(file_path.clone())
+        let source_cmd = "source ${quoted}"
+        if try_rs.utils.path_exists(nu_config.clone()) {
+            append_source_to_rc(nu_config, source_cmd)
+        } else {
+            err("Please add this line to config.nu:\n${source_cmd}\n")
+        }
+    } else if sh == "fish" {
+        let fish_cfg = try_rs.utils.join_path(try_rs.utils.join_path(try_rs.utils.join_path(home, ".config"), "fish"), "config.fish")
+        err("Restart fish or run 'source ${file_path}'. Optional: add Ctrl+T binding to ${fish_cfg}\n")
+    } else {
+        err("Unsupported shell.\n")
+    }
+}
+
+fn home_dir() -> Option<str> needs { std.sys.Env } {
+    match try_rs.utils.env_opt("HOME") {
+        Option.Some { value } => return Option.Some { value },
+        Option.None {} => {}
+    }
+    try_rs.utils.env_opt("USERPROFILE")
+}
+
+pub fn setup_stdout(shell_raw: str) needs { std.os.Libc } {
+    out(get_shell_content(shell_raw))
+}
+
+pub fn generate_completions(shell_raw: str) needs { std.os.Libc } {
+    let sh = normalize_shell(shell_raw)
+    out(completions_for(sh))
+}
+
+fn remove_integration_for(sh: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let file_path = get_shell_integration_path(sh.clone())
+    if try_rs.utils.path_exists(file_path.clone()) { try_rs.utils.remove_all(file_path) }
+    let home: str = match home_dir() { Option.Some { value } => value, Option.None {} => "." }
+    if sh == "bash" {
+        remove_source_from_rc(try_rs.utils.join_path(home, ".bashrc"))
+    } else if sh == "zsh" {
+        remove_source_from_rc(try_rs.utils.join_path(home, ".zshrc"))
+    } else if sh == "powershell" {
+        let profile = try_rs.utils.join_path(try_rs.utils.join_path(try_rs.utils.join_path(home.clone(), "Documents"), "PowerShell"), "Microsoft.PowerShell_profile.ps1")
+        remove_source_from_rc(profile)
+    } else if sh == "nu" {
+        let nu_config = try_rs.utils.join_path(try_rs.utils.join_path(try_rs.utils.join_path(home, ".config"), "nushell"), "config.nu")
+        remove_source_from_rc(nu_config)
+    }
+}
+
+pub fn clear_shell_setup() needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    for sh in ["fish", "zsh", "bash", "powershell", "nu"] {
+        remove_integration_for(sh)
+    }
+    err("Shell integration removed.\n")
+}

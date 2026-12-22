@@ -1,0 +1,387 @@
+namespace try_rs.config
+
+
+
+pub struct ConfigData {
+    pub tries_paths: Option<Vec<str>>,
+    pub tries_path: Option<str>,
+    pub theme: Option<str>,
+    pub editor: Option<str>,
+    pub apply_date_prefix: Option<bool>,
+    pub date_prefix_format: Option<str>,
+    pub name_separator: Option<str>,
+    pub transparent_background: Option<bool>,
+    pub show_disk: Option<bool>,
+    pub show_preview: Option<bool>,
+    pub show_legend: Option<bool>,
+    pub show_right_panel: Option<bool>,
+    pub right_panel_width: Option<i64>,
+}
+
+pub fn empty_config() -> ConfigData {
+    ConfigData {
+        tries_paths: Option.None {},
+        tries_path: Option.None {},
+        theme: Option.None {},
+        editor: Option.None {},
+        apply_date_prefix: Option.None {},
+        date_prefix_format: Option.None {},
+        name_separator: Option.None {},
+        transparent_background: Option.None {},
+        show_disk: Option.None {},
+        show_preview: Option.None {},
+        show_legend: Option.None {},
+        show_right_panel: Option.None {},
+        right_panel_width: Option.None {},
+    }
+}
+
+pub struct AppConfig {
+    pub tries_dirs: Vec<str>,
+    pub active_tab: u64,
+    pub theme: try_rs.themes.Theme,
+    pub editor_cmd: Option<str>,
+    pub config_path: Option<str>,
+    pub apply_date_prefix: Option<bool>,
+    pub date_prefix_format: Option<str>,
+    pub name_separator: Option<str>,
+    pub transparent_background: Option<bool>,
+    pub show_disk: Option<bool>,
+    pub show_preview: Option<bool>,
+    pub show_legend: Option<bool>,
+    pub show_right_panel: Option<bool>,
+    pub right_panel_width: Option<i64>,
+}
+
+fn env_opt(name: str) -> Option<str> needs { std.sys.Env } {
+    let val: str = try { std.os.env(name)? } catch { std.NotFound { .. } => return Option.None {} }
+    if val.len() == 0u64 { return Option.None {} }
+    Option.Some { value: val }
+}
+
+pub fn get_file_config_toml_name() -> str needs { std.sys.Env } {
+    match env_opt("TRY_CONFIG") {
+        Option.Some { value } => value,
+        Option.None {} => "config.toml",
+    }
+}
+
+pub fn get_config_dir() -> str needs { std.sys.Env } {
+    match env_opt("TRY_CONFIG_DIR") {
+        Option.Some { value } => value,
+        Option.None {} => try_rs.utils.join_path(get_base_config_dir(), "try-rs"),
+    }
+}
+
+pub fn get_base_config_dir() -> str needs { std.sys.Env } {
+    match env_opt("XDG_CONFIG_HOME") {
+        Option.Some { value } => value,
+        Option.None {} => match std.sys.config_dir() {
+            Option.Some { value } => value,
+            Option.None {} => {
+                match std.sys.home_dir() {
+                    Option.Some { value } => try_rs.utils.join_path(value, ".config"),
+                    Option.None {} => ".",
+                }
+            }
+        },
+    }
+}
+
+fn config_candidates() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = std.Vec.new()
+    let name: str = get_file_config_toml_name()
+    match env_opt("TRY_CONFIG_DIR") {
+        Option.Some { value } => out.push(try_rs.utils.join_path(value, name.clone())),
+        Option.None {} => {}
+    }
+    let base: str = get_base_config_dir()
+    out.push(try_rs.utils.join_path(try_rs.utils.join_path(base, "try-rs"), name.clone()))
+    match std.sys.home_dir() {
+        Option.Some { value } => out.push(try_rs.utils.join_path(try_rs.utils.join_path(try_rs.utils.join_path(value, ".config"), "try-rs"), name.clone())),
+        Option.None {} => {}
+    }
+    out
+}
+
+fn find_config_path() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let cands = config_candidates()
+    for i in 0..cands.len() {
+        if try_rs.utils.path_exists(cands[i].clone()) {
+            return Option.Some { value: cands[i].clone() }
+        }
+    }
+    Option.None {}
+}
+
+fn val_str(v: toml.Value, key: str) -> Option<str> {
+    toml.Value.get_str(v, key)
+}
+fn val_bool(v: toml.Value, key: str) -> Option<bool> {
+    toml.Value.get_bool(v, key)
+}
+fn val_int(v: toml.Value, key: str) -> Option<i64> {
+    toml.Value.get_int(v, key)
+}
+
+pub fn parse_config(text: str) -> Option<ConfigData> {
+    let root: toml.Value = try { toml.parse(text)? } catch { toml.Error { .. } => return Option.None {} }
+    let cfg = empty_config()
+    match toml.Value.get_array(root, "tries_paths") {
+        Option.Some { value: items } => {
+            let list: Vec<str> = std.Vec.new()
+            for i in 0..items.len() {
+                match items[i] {
+                    toml.Value.Str { v } => {
+                        let t: str = std.text.trim(v.clone())
+                        if t.len() > 0u64 { list.push(t) }
+                    }
+                    _ => {}
+                }
+            }
+            if list.len() > 0u64 { cfg.tries_paths = Option.Some { value: list } }
+        }
+        Option.None {} => {}
+    }
+    cfg.tries_path = val_str(root, "tries_path")
+    cfg.theme = val_str(root, "theme")
+    cfg.editor = val_str(root, "editor")
+    cfg.apply_date_prefix = val_bool(root, "apply_date_prefix")
+    cfg.date_prefix_format = val_str(root, "date_prefix_format")
+    cfg.name_separator = val_str(root, "name_separator")
+    cfg.transparent_background = val_bool(root, "transparent_background")
+    cfg.show_disk = val_bool(root, "show_disk")
+    cfg.show_preview = val_bool(root, "show_preview")
+    cfg.show_legend = val_bool(root, "show_legend")
+    cfg.show_right_panel = val_bool(root, "show_right_panel")
+    cfg.right_panel_width = val_int(root, "right_panel_width")
+    Option.Some { value: cfg }
+}
+
+fn split_csv(s: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = std.Vec.new()
+    let parts: Vec<str> = std.text.split(s, ",")
+    for i in 0..parts.len() {
+        let p: str = std.text.trim(parts[i].clone())
+        if p.len() > 0u64 { out.push(try_rs.utils.expand_path(p)) }
+    }
+    out
+}
+
+fn dedupe(paths: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = std.Vec.new()
+    let seen: Vec<str> = std.Vec.new()
+    for i in 0..paths.len() {
+        let p: str = try_rs.utils.to_ascii_lower(paths[i].clone())
+        let norm: str = p
+        while norm.len() > 0u64 {
+            let last: str = norm[norm.len() - 1u64..norm.len()].clone()
+            if last == "/" || last == "\\" { norm = norm[0..norm.len() - 1u64].clone() }
+            else { break }
+        }
+        let dup: bool = seen.contains(norm)
+        if !dup {
+            seen.push(norm)
+            out.push(paths[i].clone())
+        }
+    }
+    out
+}
+
+pub fn load_file_config(path: str) -> Option<ConfigData> needs { std.sys.Fs, std.os.Libc } {
+    match try_rs.utils.read_text(path) {
+        Option.Some { value: text } => parse_config(text),
+        Option.None {} => Option.None {},
+    }
+}
+
+pub fn load_configuration() -> AppConfig needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let default_path: str = match std.sys.home_dir() {
+        Option.Some { value } => try_rs.utils.join_path(try_rs.utils.join_path(value, "work"), "tries"),
+        Option.None {} => "work/tries",
+    }
+    let theme = try_rs.themes.default_theme()
+    let try_path_env: Option<str> = env_opt("TRY_PATH")
+    let final_paths: Vec<str> = std.Vec.new()
+    let try_specified: bool = match try_path_env {
+        Option.Some { value } => {
+            let list: Vec<str> = split_csv(value)
+            if list.len() > 0u64 {
+                for i in 0..list.len() { final_paths.push(list[i].clone()) }
+                true
+            } else { false }
+        }
+        Option.None {} => false,
+    }
+    let editor_cmd: Option<str> = match env_opt("VISUAL") {
+        Option.Some { value } => Option.Some { value },
+        Option.None {} => env_opt("EDITOR"),
+    }
+    let config_path: Option<str> = find_config_path()
+    let cfg_paths: Vec<str> = std.Vec.new()
+    let found: Option<ConfigData> = match config_path {
+        Option.Some { value: p } => load_file_config(p),
+        Option.None {} => Option.None {},
+    }
+    match found {
+        Option.Some { value: cfg } => {
+            match cfg.tries_paths {
+                Option.Some { value: list } => { for i in 0..list.len() { cfg_paths.push(list[i].clone()) } }
+                Option.None {} => {
+                    match cfg.tries_path {
+                        Option.Some { value: s } => {
+                            let list: Vec<str> = split_csv(s)
+                            for i in 0..list.len() { cfg_paths.push(list[i].clone()) }
+                        }
+                        Option.None {} => {}
+                    }
+                }
+            }
+            if cfg_paths.len() > 0u64 && !try_specified {
+                final_paths.clear()
+                for i in 0..cfg_paths.len() { final_paths.push(try_rs.utils.expand_path(cfg_paths[i].clone())) }
+            }
+            match editor_cmd {
+                Option.None {} => { editor_cmd = cfg.editor.clone() }
+                Option.Some { .. } => {}
+            }
+            match cfg.theme {
+                Option.Some { value: n } => {
+                    let all = try_rs.themes.all()
+                    for i in 0..all.len() {
+                        if all[i].name == n {
+                            theme = all[i].clone()
+                            break
+                        }
+                    }
+                }
+                Option.None {} => {}
+            }
+            cfg
+        }
+        Option.None {} => empty_config(),
+    }
+    // Need the loaded config fields outside the match above; re-load once for simple control flow.
+    let merged: ConfigData = match config_path {
+        Option.Some { value: p } => match load_file_config(p) {
+            Option.Some { value: c } => c,
+            Option.None {} => empty_config(),
+        },
+        Option.None {} => empty_config(),
+    }
+    if final_paths.len() == 0u64 { final_paths.push(default_path) }
+    let deduped: Vec<str> = dedupe(final_paths)
+    AppConfig {
+        tries_dirs: deduped,
+        active_tab: 0u64,
+        theme,
+        editor_cmd,
+        config_path,
+        apply_date_prefix: merged.apply_date_prefix,
+        date_prefix_format: merged.date_prefix_format,
+        name_separator: match merged.name_separator {
+            Option.Some { value: s } => Option.Some { value: try_rs.utils.normalize_name_separator(s) },
+            Option.None {} => Option.None {},
+        },
+        transparent_background: merged.transparent_background,
+        show_disk: merged.show_disk,
+        show_preview: merged.show_preview,
+        show_legend: merged.show_legend,
+        show_right_panel: merged.show_right_panel,
+        right_panel_width: merged.right_panel_width,
+    }
+}
+
+fn escape_toml(s: str) -> str {
+    let out: str = ""
+    let b: [u8] = s
+    for i in 0..b.len() {
+        let c: u8 = b[i]
+        if c == 34u8 { out.push("\\\"") }
+        else if c == 92u8 { out.push("\\\\") }
+        else if c == 10u8 { out.push("\\n") }
+        else { out.push(s[i..i + 1u64].clone()) }
+    }
+    out
+}
+
+fn line_str(name: str, value: Option<str>) -> str {
+    match value {
+        Option.Some { value: v } => {
+            let l: str = name.clone()
+            l.push(" = \"")
+            l.push(escape_toml(v))
+            l.push("\"\n")
+            l
+        }
+        Option.None {} => "",
+    }
+}
+
+fn line_bool(name: str, value: Option<bool>) -> str {
+    match value {
+        Option.Some { value: v } => {
+            let l: str = name.clone()
+            if v { l.push(" = true\n") } else { l.push(" = false\n") }
+            l
+        }
+        Option.None {} => "",
+    }
+}
+
+pub fn save_config(path: str, cfg: ConfigData) needs { std.sys.Fs, std.os.Libc } {
+    let t: str = ""
+    t.push(line_str("theme", cfg.theme.clone()))
+    t.push(line_str("editor", cfg.editor.clone()))
+    t.push(line_bool("apply_date_prefix", cfg.apply_date_prefix))
+    t.push(line_str("date_prefix_format", cfg.date_prefix_format.clone()))
+    t.push(line_str("name_separator", cfg.name_separator.clone()))
+    t.push(line_bool("transparent_background", cfg.transparent_background))
+    t.push(line_bool("show_disk", cfg.show_disk))
+    t.push(line_bool("show_preview", cfg.show_preview))
+    t.push(line_bool("show_legend", cfg.show_legend))
+    t.push(line_bool("show_right_panel", cfg.show_right_panel))
+    match cfg.tries_paths {
+        Option.Some { value: paths } => {
+            t.push("tries_paths = [")
+            for i in 0..paths.len() {
+                if i > 0u64 { t.push(", ") }
+                t.push("\"")
+                t.push(escape_toml(paths[i].clone()))
+                t.push("\"")
+            }
+            t.push("]\n")
+            if paths.len() > 0u64 {
+                t.push(line_str("tries_path", Option.Some { value: paths[0].clone() }))
+            }
+        }
+        Option.None {} => {
+            t.push(line_str("tries_path", cfg.tries_path.clone()))
+        }
+    }
+    // Ensure parent exists.
+    let parent: str = try_rs.utils.dir_name(path)
+    if parent.len() > 0u64 { try_rs.utils.make_dir_all(parent) }
+    try_rs.utils.write_text(path, t)
+}
+
+pub fn save_app_config(app: AppConfig, theme_name: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let path: str = match app.config_path {
+        Option.Some { value } => value,
+        Option.None {} => try_rs.utils.join_path(get_config_dir(), get_file_config_toml_name()),
+    }
+    let cfg = empty_config()
+    cfg.tries_paths = Option.Some { value: app.tries_dirs.clone() }
+    cfg.theme = Option.Some { value: theme_name.clone() }
+    cfg.editor = app.editor_cmd.clone()
+    cfg.apply_date_prefix = app.apply_date_prefix
+    cfg.date_prefix_format = app.date_prefix_format.clone()
+    cfg.name_separator = app.name_separator.clone()
+    cfg.transparent_background = app.transparent_background
+    cfg.show_disk = app.show_disk
+    cfg.show_preview = app.show_preview
+    cfg.show_legend = app.show_legend
+    cfg.show_right_panel = app.show_right_panel
+    cfg.right_panel_width = app.right_panel_width
+    save_config(path, cfg)
+}

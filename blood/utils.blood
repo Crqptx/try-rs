@@ -1,0 +1,582 @@
+namespace try_rs.utils
+
+
+
+pub const DEFAULT_NAME_SEPARATOR: str = " "
+
+pub fn normalize_name_separator(s: str) -> str {
+    let b: [u8] = s
+    if b.len() == 1u64 {
+        let c: u8 = b[0]
+        if c == 32u8 || c == 45u8 || c == 95u8 || c == 46u8 {
+            return s.clone()
+        }
+    }
+    "-"
+}
+
+pub fn apply_name_separator(name: str, sep: str) -> str {
+    if sep == DEFAULT_NAME_SEPARATOR {
+        return name.clone()
+    }
+    let parts: Vec<str> = std.text.split_whitespace(name)
+    if parts.len() == 0u64 {
+        return ""
+    }
+    std.text.join(parts, sep)
+}
+
+pub fn expand_path(path: str) -> str needs { std.sys.Env } {
+    let b: [u8] = path
+    if b.len() >= 2u64 && b[0] == 126u8 && (b[1] == 47u8 || b[1] == 92u8) {
+        let home: Option<str> = std.sys.home_dir()
+        match home {
+            Option.Some { value } => {
+                return join_path(value, trim_leading(path, 2u64))
+            }
+            Option.None {} => {}
+        }
+    }
+    path.clone()
+}
+
+fn trim_leading(s: str, n: u64) -> str {
+    if s.len() <= n { return "" }
+    s[n..s.len()].clone()
+}
+
+pub fn join_path(a: str, b: str) -> str {
+    if a.len() == 0u64 { return b.clone() }
+    if b.len() == 0u64 { return a.clone() }
+    let bb: [u8] = b
+    if bb[0] == 47u8 || bb[0] == 92u8 || (bb.len() >= 2u64 && bb[1] == 58u8) {
+        return b.clone()
+    }
+    let ab: [u8] = a
+    let last: u8 = ab[ab.len() - 1u64]
+    if last == 47u8 || last == 92u8 {
+        return std.text.concat(a, b)
+    }
+    let sep: str = if is_windows_style(a) || is_windows_style(b) { "\\" } else { "/" }
+    let out: str = ""
+    out.push(a)
+    out.push(sep)
+    out.push(b)
+    out
+}
+
+fn is_windows_style(s: str) -> bool {
+    let b: [u8] = s
+    for i in 0..b.len() {
+        if b[i] == 92u8 { return true }
+        if b[i] == 58u8 && i == 1u64 { return true }
+    }
+    false
+}
+
+pub fn base_name(path: str) -> str {
+    let b: [u8] = path
+    let n: u64 = b.len()
+    if n == 0u64 { return "" }
+    let end: u64 = n
+    while end > 0u64 && (b[end - 1u64] == 47u8 || b[end - 1u64] == 92u8) {
+        end = end - 1u64
+    }
+    let start: u64 = end
+    while start > 0u64 {
+        let c: u8 = b[start - 1u64]
+        if c == 47u8 || c == 92u8 { break }
+        start = start - 1u64
+    }
+    if start >= end { "" } else { path[start..end].clone() }
+}
+
+pub fn dir_name(path: str) -> str {
+    let b: [u8] = path
+    let n: u64 = b.len()
+    if n == 0u64 { return "" }
+    let end: u64 = n
+    while end > 1u64 && (b[end - 1u64] == 47u8 || b[end - 1u64] == 92u8) {
+        end = end - 1u64
+    }
+    let i: u64 = end
+    while i > 0u64 {
+        let c: u8 = b[i - 1u64]
+        if c == 47u8 || c == 92u8 {
+            return path[0..i - 1u64].clone()
+        }
+        i = i - 1u64
+    }
+    "."
+}
+
+pub fn is_git_url(s: str) -> bool {
+    let lower: str = to_ascii_lower(s)
+    std.text.starts_with(lower, "http://")
+        || std.text.starts_with(lower, "https://")
+        || std.text.starts_with(lower, "git@")
+        || std.text.starts_with(lower, "ssh://")
+        || std.text.ends_with(lower, ".git")
+}
+
+pub fn to_ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let b: [u8] = s
+    for i in 0..b.len() {
+        let c: u8 = b[i]
+        if c >= 65u8 && c <= 90u8 { out.push_byte(c + 32u8) }
+        else { out.push_byte(c) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn extract_repo_name(url: str) -> str {
+    let no_query: str = url.clone()
+    let qpos: Option<u64> = first_of(url, 63u8, 35u8)
+    match qpos {
+        Option.Some { value } => {
+            no_query = url[0..value].clone()
+        }
+        Option.None {} => {}
+    }
+    let end: u64 = no_query.len()
+    let nb: [u8] = no_query
+    while end > 0u64 && nb[end - 1u64] == 47u8 {
+        end = end - 1u64
+    }
+    let trimmed: str = no_query[0..end].clone()
+    let without_git: str = if trimmed.len() >= 4u64 && eq_ignore_case(trimmed[trimmed.len() - 4u64..trimmed.len()].clone(), ".git") {
+        trimmed[0..trimmed.len() - 4u64].clone()
+    } else {
+        trimmed.clone()
+    }
+    let wb: [u8] = without_git
+    let start: u64 = wb.len()
+    while start > 0u64 {
+        let c: u8 = wb[start - 1u64]
+        if c == 47u8 || c == 92u8 || c == 58u8 { break }
+        start = start - 1u64
+    }
+    if start < wb.len() {
+        return without_git[start..wb.len()].clone()
+    }
+    "cloned-repo"
+}
+
+fn first_of(s: str, a: u8, b: u8) -> Option<u64> {
+    let bs: [u8] = s
+    for i in 0..bs.len() {
+        if bs[i] == a || bs[i] == b { return Option.Some { value: i } }
+    }
+    Option.None {}
+}
+
+pub fn eq_ignore_case(a: str, b: str) -> bool {
+    std.text.eq_ignore_ascii_case(a, b)
+}
+
+/// Parse GitHub PR URL -> (clone_url, number)
+pub fn parse_github_pull_request_url(url: str) -> Option<(str, u64)> {
+    let lower: str = to_ascii_lower(url)
+    let prefixes: [str; 4] = ["https://github.com/", "http://github.com/", "https://www.github.com/", "http://www.github.com/"]
+    let plen: u64 = 0u64
+    for i in 0..4u64 {
+        if std.text.starts_with(lower, prefixes[i]) {
+            plen = prefixes[i].len()
+            break
+        }
+    }
+    if plen == 0u64 { return Option.None {} }
+    let rest: str = url[plen..url.len()].clone()
+    let path_end: u64 = match first_of(rest, 63u8, 35u8) {
+        Option.Some { value } => value,
+        Option.None {} => rest.len(),
+    }
+    let path: str = rest[0..path_end].clone()
+    let pe: u64 = path.len()
+    let pb: [u8] = path
+    while pe > 0u64 && pb[pe - 1u64] == 47u8 { pe = pe - 1u64 }
+    let clean: str = path[0..pe].clone()
+    let parts: Vec<str> = std.text.split(clean, "/")
+    if parts.len() < 4u64 { return Option.None {} }
+    let owner: str = parts[0].clone()
+    let repo: str = parts[1].clone()
+    if repo.len() >= 4u64 && eq_ignore_case(repo[repo.len() - 4u64..repo.len()].clone(), ".git") {
+        repo = repo[0..repo.len() - 4u64].clone()
+    }
+    if !eq_ignore_case(parts[2].clone(), "pull") { return Option.None {} }
+    let number: u64 = try { std.text.parse_u64(parts[3])? } catch {
+        std.Overflow { .. } => 0u64,
+        std.Malformed { .. } => 0u64,
+    }
+    if number == 0u64 || owner.len() == 0u64 || repo.len() == 0u64 {
+        return Option.None {}
+    }
+    let clone_url: str = ""
+    clone_url.push("https://github.com/")
+    clone_url.push(owner)
+    clone_url.push("/")
+    clone_url.push(repo)
+    clone_url.push(".git")
+    Option.Some { value: (clone_url, number) }
+}
+
+fn digit_at(s: str, i: u64) -> Option<u64> {
+    let b: [u8] = s
+    if i >= b.len() { return Option.None {} }
+    let c: u8 = b[i]
+    if c >= 48u8 && c <= 57u8 {
+        return Option.Some { value: (c - 48u8).to_u64() }
+    }
+    Option.None {}
+}
+
+fn digits(s: str, at: u64, n: u64) -> Option<u64> {
+    if at + n > s.len() { return Option.None {} }
+    let v: u64 = 0u64
+    for j in 0..n {
+        match digit_at(s, at + j) {
+            Option.Some { value } => { v = v * 10u64 + value }
+            Option.None {} => { return Option.None {} }
+        }
+    }
+    Option.Some { value: v }
+}
+
+/// Parse a date prefix described by `fmt`; returns the remaining name.
+pub fn extract_prefix_date_with_fmt(name: str, fmt: str) -> Option<str> {
+    let fb: [u8] = fmt
+    let nb: [u8] = name
+    let fi: u64 = 0u64
+    let ni: u64 = 0u64
+    let year: u64 = 0u64
+    let month: u64 = 0u64
+    let day: u64 = 0u64
+    let has_month: bool = false
+    let has_day: bool = false
+    let has_year: bool = false
+    while fi < fb.len() {
+        let fc: u8 = fb[fi]
+        if fc == 37u8 {
+            fi = fi + 1u64
+            if fi >= fb.len() { return Option.None {} }
+            let dc: u8 = fb[fi]
+            if dc == 37u8 {
+                if ni >= nb.len() || nb[ni] != 37u8 { return Option.None {} }
+                ni = ni + 1u64
+            } else if dc == 89u8 {
+                match digits(name, ni, 4u64) {
+                    Option.Some { value } => { year = value; has_year = true; ni = ni + 4u64 }
+                    Option.None {} => { return Option.None {} }
+                }
+            } else if dc == 121u8 {
+                match digits(name, ni, 2u64) {
+                    Option.Some { value } => { year = 2000u64 + value; has_year = true; ni = ni + 2u64 }
+                    Option.None {} => { return Option.None {} }
+                }
+            } else if dc == 109u8 {
+                match digits(name, ni, 2u64) {
+                    Option.Some { value } => { month = value; has_month = true; ni = ni + 2u64 }
+                    Option.None {} => { return Option.None {} }
+                }
+            } else if dc == 100u8 {
+                match digits(name, ni, 2u64) {
+                    Option.Some { value } => { day = value; has_day = true; ni = ni + 2u64 }
+                    Option.None {} => { return Option.None {} }
+                }
+            } else if dc == 70u8 {
+                match digits(name, ni, 4u64) {
+                    Option.Some { value } => { year = value; has_year = true; ni = ni + 4u64 }
+                    Option.None {} => { return Option.None {} }
+                }
+                if ni >= nb.len() || nb[ni] != 45u8 { return Option.None {} }
+                ni = ni + 1u64
+                match digits(name, ni, 2u64) {
+                    Option.Some { value } => { month = value; has_month = true; ni = ni + 2u64 }
+                    Option.None {} => { return Option.None {} }
+                }
+                if ni >= nb.len() || nb[ni] != 45u8 { return Option.None {} }
+                ni = ni + 1u64
+                match digits(name, ni, 2u64) {
+                    Option.Some { value } => { day = value; has_day = true; ni = ni + 2u64 }
+                    Option.None {} => { return Option.None {} }
+                }
+            } else {
+                return Option.None {}
+            }
+        } else {
+            if ni >= nb.len() || nb[ni] != fc { return Option.None {} }
+            ni = ni + 1u64
+        }
+        fi = fi + 1u64
+    }
+    if !has_year || !has_month || !has_day { return Option.None {} }
+    if year < 1u64 || year > 9999u64 { return Option.None {} }
+    let month_checked: std.time.Month = match std.time.Month.check(month.to_u8()) {
+        Option.Some { value } => value,
+        Option.None {} => return Option.None {},
+    }
+    let day_checked: std.time.Day = match std.time.Day.check(day.to_u8()) {
+        Option.Some { value } => value,
+        Option.None {} => return Option.None {},
+    }
+    let date_ok: bool = try {
+        let _ = std.time.date(year.to_i32(), month_checked, day_checked)?
+        true
+    } catch {
+        std.Malformed { .. } => false
+    }
+    if !date_ok { return Option.None {} }
+    if ni >= nb.len() { return Option.None {} }
+    let sep: u8 = nb[ni]
+    if sep != 32u8 && sep != 45u8 && sep != 95u8 && sep != 46u8 { return Option.None {} }
+    if ni + 1u64 >= nb.len() { return Option.None {} }
+    Option.Some { value: name[ni + 1u64..nb.len()].clone() }
+}
+
+pub fn extract_prefix_date_with_format(name: str, fmt: Option<str>) -> Option<str> {
+    match fmt {
+        Option.Some { value } => {
+            if value != "%Y-%m-%d" {
+                match extract_prefix_date_with_fmt(name, value) {
+                    Option.Some { value: rest } => { return Option.Some { value: rest } }
+                    Option.None {} => {}
+                }
+            }
+        }
+        Option.None {} => {}
+    }
+    extract_prefix_date_with_fmt(name, "%Y-%m-%d")
+}
+
+pub fn generate_prefix_date(format: Option<str>) -> str needs { std.sys.Clock } {
+    let ts = std.time.Timestamp { ns: std.time.wall_ns() }
+    let dt: std.time.DateTime = try { std.time.local(ts)? } catch { std.sys.IoError { .. } => std.time.utc(ts) }
+    let fmt: str = match format {
+        Option.Some { value } => value.clone(),
+        Option.None {} => "%Y-%m-%d",
+    }
+    let out: str = std.time.format_civil(dt, fmt)
+    if out.len() > 0u64 {
+        let probe: str = ""
+        probe.push(out)
+        probe.push("-probe")
+        match extract_prefix_date_with_fmt(probe, fmt) {
+            Option.Some { value: rest } => {
+                if rest == "probe" { return out }
+            }
+            Option.None {} => {}
+        }
+    }
+    std.time.format_civil(dt, "%Y-%m-%d")
+}
+
+pub fn prefix_with_date(name: str, format: Option<str>, sep: str) -> str needs { std.sys.Clock } {
+    let norm: str = normalize_name_separator(sep)
+    let d: str = generate_prefix_date(format)
+    let out: str = ""
+    out.push(d)
+    out.push(norm)
+    out.push(name)
+    out
+}
+
+pub fn is_valid_folder_name(name: str) -> bool {
+    let b: [u8] = name
+    if b.len() == 0u64 || name == "." || name == ".." { return false }
+    for i in 0..b.len() {
+        let c: u8 = b[i]
+        if c == 47u8 || c == 92u8 || c == 0u8 { return false }
+    }
+    if b.len() >= 2u64 && b[1] == 58u8 { return false }
+    true
+}
+
+pub fn path_exists(path: str) -> bool needs { std.os.Libc } {
+    try { std.os.exists(path)? } catch { std.os.Errno { .. } => false }
+}
+
+pub fn read_text(path: str) -> Option<str> needs { std.sys.Fs, std.os.Libc } {
+    if !path_exists(path) { return Option.None {} }
+    let op = std.path.OsPath.from_str(path)
+    let txt: str = try { std.sys.Fs.read_text_os(op)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return Option.None {} }
+    Option.Some { value: txt }
+}
+
+pub fn write_text(path: str, text: str) needs { std.sys.Fs } {
+    let _ok: bool = try { std.sys.write_text(path, text)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn list_names(path: str) -> Vec<str> needs { std.os.Libc } {
+    let out: Vec<str> = std.Vec.new()
+    let listing = try { std.os.list_dir(path)? } catch { std.os.Errno { .. } => return out }
+    for i in 0..listing.len() {
+        let e = listing[i]
+        if e.kind is std.sys.FileKind.Dir {
+            out.push(e.name.clone())
+        }
+    }
+    out
+}
+
+pub fn list_dirs(path: str) -> Vec<(str, u64)> needs { std.os.Libc } {
+    let out: Vec<(str, u64)> = std.Vec.new()
+    let listing = try { std.os.list_dir(path)? } catch { std.os.Errno { .. } => return out }
+    for i in 0..listing.len() {
+        let e = listing[i]
+        if e.kind is std.sys.FileKind.Dir {
+            let full: str = join_path(path, e.name.clone())
+            let ts: u64 = try {
+                let st = std.os.lstat(full)?;
+                std.sys.stat_meta(st).modified.ns.to_u64()
+            } catch {
+                std.os.Errno { .. } => 0u64
+            }
+            out.push((e.name.clone(), ts))
+        }
+    }
+    out
+}
+
+pub fn make_dir_all(path: str) needs { std.os.Libc } {
+    let _ok: bool = try { std.os.mkdir_all(path)?; true } catch { std.os.Errno { .. } => false }
+}
+
+pub fn remove_all(path: str) needs { std.os.Libc } {
+    let _ok: bool = try { std.os.remove_all(path)?; true } catch { std.os.Errno { .. } => false }
+}
+
+pub fn rename_path(from: str, to: str) needs { std.os.Libc } {
+    let _ok: bool = try { std.os.rename(from, to)?; true } catch { std.os.Errno { .. } => false }
+}
+
+pub fn run_git(args: Vec<str>, cwd: str) -> (bool, str) needs { std.sys.Process, std.sys.Env } {
+    let c = std.sys.command("git")
+    c.args = args.clone()
+    if cwd.len() > 0u64 { c.cwd = cwd.clone() }
+    let out = try { std.sys.Process.run(c)? } catch {
+        std.sys.IoError { .. } => return (false, ""),
+        std.sys.Nonzero { .. } => return (false, ""),
+    }
+    return (true, out.stdout.clone())
+}
+
+pub fn is_inside_git_repo(path: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    let args: Vec<str> = std.Vec.new()
+    args.push("rev-parse")
+    args.push("--is-inside-work-tree")
+    let (ok, _out) = run_git(args, path)
+    ok
+}
+
+pub fn is_git_worktree(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    false
+}
+
+pub fn folder_size_mb(path: str) -> u64 needs { std.os.Libc } {
+    let stack: Vec<str> = std.Vec.new()
+    stack.push(path.clone())
+    let total: u64 = 0u64
+    loop {
+        if stack.len() == 0u64 { break }
+        let dir: str = stack.pop() ?? ""
+        let listing = try { std.os.list_dir(dir)? } catch { std.os.Errno { .. } => continue }
+        for i in 0..listing.len() {
+            let e = listing[i]
+            let full: str = join_path(dir, e.name.clone())
+            if e.kind is std.sys.FileKind.Dir {
+                stack.push(full)
+            } else if e.kind is std.sys.FileKind.File {
+                let sz: u64 = try {
+                    let st = std.os.lstat(full)?
+                    std.sys.stat_meta(st).len
+                } catch { std.os.Errno { .. } => 0u64 }
+                total = total + sz
+            }
+        }
+    }
+    total / (1024u64 * 1024u64)
+}
+
+/// Extract icons by checking folder contents.
+pub fn is_rust_folder(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    path_exists(join_path(path, "Cargo.toml"))
+}
+pub fn is_git_folder(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    path_exists(join_path(path, ".git"))
+}
+pub fn is_node_folder(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    path_exists(join_path(path, "package.json"))
+}
+pub fn is_python_folder(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    path_exists(join_path(path, "pyproject.toml")) || path_exists(join_path(path, "requirements.txt"))
+}
+pub fn is_go_folder(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    path_exists(join_path(path, "go.mod"))
+}
+pub fn is_maven_folder(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    path_exists(join_path(path, "pom.xml"))
+}
+
+pub fn quote_shell_path(path: str, shell: str) -> str {
+    let low: str = to_ascii_lower(shell)
+    if low == "powershell" || low == "pwsh" {
+        let out: str = "'"
+        let b: [u8] = path
+        for i in 0..b.len() {
+            if b[i] == 39u8 { out.push("''") }
+            else { out.push(path[i..i + 1u64].clone()) }
+        }
+        out.push("'")
+        return out
+    }
+    if low == "nu" || low == "nu-shell" || low == "nushell" {
+        let out: str = "r##'"
+        out.push(path)
+        out.push("'##")
+        return out
+    }
+    if low == "cmd" {
+        let out: str = "\""
+        out.push(path)
+        out.push("\"")
+        return out
+    }
+    let out: str = "'"
+    let b: [u8] = path
+    for i in 0..b.len() {
+        if b[i] == 39u8 { out.push("'\\''") }
+        else { out.push(path[i..i + 1u64].clone()) }
+    }
+    out.push("'")
+    out
+}
+
+pub fn env_opt(name: str) -> Option<str> needs { std.sys.Env } {
+    let v: str = try { std.os.env(name)? } catch { std.NotFound { .. } => return Option.None {} }
+    if v.len() > 0u64 { Option.Some { value: v } } else { Option.None {} }
+}
+
+pub fn detect_shell() -> Option<str> needs { std.sys.Env } {
+    let candidates: [str; 3] = ["SHELL", "TRY_RS_SHELL", "COMSPEC"]
+    for i in 0..3u64 {
+        let name: str = candidates[i]
+        match env_opt(name) {
+            Option.Some { value: val } => {
+                let low: str = to_ascii_lower(val)
+                if std.text.contains(low, "fish") { return Option.Some { value: "fish" } }
+                if std.text.contains(low, "zsh") { return Option.Some { value: "zsh" } }
+                if std.text.contains(low, "nu") { return Option.Some { value: "nu" } }
+                if std.text.contains(low, "powershell") || std.text.contains(low, "pwsh") {
+                    return Option.Some { value: "powershell" }
+                }
+                if std.text.contains(low, "cmd.exe") {
+                    return Option.Some { value: "powershell" }
+                }
+                if std.text.contains(low, "bash") { return Option.Some { value: "bash" } }
+            }
+            Option.None {} => {}
+        }
+    }
+    Option.Some { value: "powershell" }
+}

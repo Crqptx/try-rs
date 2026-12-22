@@ -1,0 +1,968 @@
+namespace try_rs.tui
+
+pub struct Entry {
+    pub name: str,
+    pub display: str,
+    pub modified_ns: u64,
+    pub is_git: bool,
+    pub is_rust: bool,
+    pub is_node: bool,
+    pub is_python: bool,
+    pub is_go: bool,
+    pub is_maven: bool,
+    pub is_current: bool,
+    pub score: i64,
+}
+
+pub struct TuiResult {
+    pub kind: u64,
+    pub name: str,
+    pub open_editor: bool,
+    pub tab: u64,
+    pub theme_name: str,
+}
+
+pub struct App {
+    pub tries_dirs: Vec<str>,
+    pub active_tab: u64,
+    pub base_path: str,
+    pub theme: try_rs.themes.Theme,
+    pub available_themes: Vec<try_rs.themes.Theme>,
+    pub theme_index: u64,
+    pub original_theme: try_rs.themes.Theme,
+    pub editor_cmd: Option<str>,
+    pub config_path: Option<str>,
+    pub apply_date_prefix: Option<bool>,
+    pub date_prefix_format: Option<str>,
+    pub name_separator: Option<str>,
+    pub transparent_background: Option<bool>,
+    pub show_disk: Option<bool>,
+    pub show_preview: Option<bool>,
+    pub show_legend: Option<bool>,
+    pub show_right_panel: Option<bool>,
+    pub right_panel_width: Option<i64>,
+    pub all_entries: Vec<Entry>,
+    pub filtered: Vec<Entry>,
+    pub query: str,
+    pub selected_index: u64,
+    pub show_new_option: bool,
+    pub mode: u64,
+    pub rename_input: str,
+    pub status_message: Option<str>,
+    pub should_quit: bool,
+    pub final_kind: u64,
+    pub final_name: str,
+    pub wants_editor: bool,
+    pub right_panel_visible: bool,
+    pub move_target: u64,
+    pub pending_theme: try_rs.themes.Theme,
+    pub cols: u32,
+    pub rows: u32,
+}
+
+fn empty_entry() -> Entry {
+    Entry {
+        name: "",
+        display: "",
+        modified_ns: 0u64,
+        is_git: false,
+        is_rust: false,
+        is_node: false,
+        is_python: false,
+        is_go: false,
+        is_maven: false,
+        is_current: false,
+        score: 0i64,
+    }
+}
+
+fn base_name_of(path: str) -> str {
+    try_rs.utils.base_name(path)
+}
+
+pub fn new_app(cfg: try_rs.config.AppConfig) -> App {
+    let all_themes = try_rs.themes.all()
+    App {
+        tries_dirs: cfg.tries_dirs.clone(),
+        active_tab: cfg.active_tab,
+        base_path: "",
+        theme: cfg.theme.clone(),
+        available_themes: all_themes,
+        theme_index: 0u64,
+        original_theme: try_rs.themes.default_theme(),
+        editor_cmd: cfg.editor_cmd.clone(),
+        config_path: cfg.config_path.clone(),
+        apply_date_prefix: cfg.apply_date_prefix,
+        date_prefix_format: cfg.date_prefix_format.clone(),
+        name_separator: cfg.name_separator.clone(),
+        transparent_background: cfg.transparent_background,
+        show_disk: cfg.show_disk,
+        show_preview: cfg.show_preview,
+        show_legend: cfg.show_legend,
+        show_right_panel: cfg.show_right_panel,
+        right_panel_width: cfg.right_panel_width,
+        all_entries: std.Vec.new<Entry>(),
+        filtered: std.Vec.new<Entry>(),
+        query: "",
+        selected_index: 0u64,
+        show_new_option: false,
+        mode: 0u64,
+        rename_input: "",
+        status_message: Option.None {},
+        should_quit: false,
+        final_kind: 0u64,
+        final_name: "",
+        wants_editor: false,
+        right_panel_visible: true,
+        move_target: 0u64,
+        pending_theme: try_rs.themes.default_theme(),
+        cols: 80u32,
+        rows: 24u32,
+    }
+}
+
+fn cwd_string() -> str needs { std.sys.Env } {
+    match try_rs.utils.env_opt("PWD") {
+        Option.Some { value } => return value,
+        Option.None {} => {}
+    }
+    match try_rs.utils.env_opt("CD") {
+        Option.Some { value } => value,
+        Option.None {} => "",
+    }
+}
+
+fn App.load_entries(mut app: App) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc } {
+    if app.tries_dirs.len() == 0u64 {
+        app.base_path = ""
+        app.all_entries.clear()
+        app.update_search()
+        return
+    }
+    if app.active_tab >= app.tries_dirs.len() {
+        app.active_tab = 0u64
+    }
+    app.base_path = app.tries_dirs[app.active_tab].clone()
+    app.all_entries.clear()
+    let cwd = cwd_string()
+    let cwd_l: str = try_rs.utils.to_ascii_lower(cwd)
+    let dirs: Vec<std.sys.DirEntry> = try { std.os.list_dir(app.base_path.clone())? } catch { std.os.Errno { .. } => std.Vec.new() }
+    for i in 0..dirs.len() {
+        let d = dirs[i]
+        if d.kind is std.sys.FileKind.Dir {
+            let name: str = d.name.clone()
+            let full: str = try_rs.utils.join_path(app.base_path.clone(), name.clone())
+            let modified: u64 = try {
+                let st = std.os.lstat(full)?;
+                std.sys.stat_meta(st).modified.ns.to_u64()
+            } catch {
+                std.os.Errno { .. } => 0u64
+            }
+            let e = empty_entry()
+            e.name = name.clone()
+            e.modified_ns = modified
+            e.display = match try_rs.utils.extract_prefix_date_with_format(name.clone(), app.date_prefix_format) {
+                Option.Some { value } => value,
+                Option.None {} => name.clone(),
+            }
+            e.is_git = try_rs.utils.path_exists(try_rs.utils.join_path(full, ".git"))
+            e.is_rust = try_rs.utils.path_exists(try_rs.utils.join_path(full.clone(), "Cargo.toml"))
+            e.is_node = try_rs.utils.path_exists(try_rs.utils.join_path(full.clone(), "package.json"))
+            e.is_python = try_rs.utils.path_exists(try_rs.utils.join_path(full.clone(), "pyproject.toml"))
+                || try_rs.utils.path_exists(try_rs.utils.join_path(full.clone(), "requirements.txt"))
+            e.is_go = try_rs.utils.path_exists(try_rs.utils.join_path(full.clone(), "go.mod"))
+            e.is_maven = try_rs.utils.path_exists(try_rs.utils.join_path(full.clone(), "pom.xml"))
+            let full_l: str = try_rs.utils.to_ascii_lower(full.clone())
+            e.is_current = cwd_l.len() >= full_l.len()
+                && cwd_l[0..full_l.len()] == full_l
+                && (cwd_l.len() == full_l.len()
+                    || cwd_l[full_l.len()..full_l.len() + 1u64] == "/"
+                    || cwd_l[full_l.len()..full_l.len() + 1u64] == "\\")
+            app.all_entries.push(e)
+        }
+    }
+    app.update_search()
+}
+
+fn fuzzy_score(hay: str, needle: str) -> i64 {
+    let h = try_rs.utils.to_ascii_lower(hay)
+    let n = try_rs.utils.to_ascii_lower(needle)
+    if n.len() == 0u64 { return 1i64 }
+    if h.len() == 0u64 || n.len() > h.len() { return -1i64 }
+    let hb: [u8] = h
+    let nb: [u8] = n
+    let hi: u64 = 0u64
+    let ni: u64 = 0u64
+    let last: u64 = 0u64
+    let score: i64 = 1000i64
+    let first: bool = true
+    while ni < nb.len() {
+        let want: u8 = nb[ni]
+        let found: bool = false
+        while hi < hb.len() {
+            if hb[hi] == want {
+                if first {
+                    score = score - (hi.to_i64() * 2i64)
+                    first = false
+                } else {
+                    let gap: u64 = hi - last
+                    if gap > 1u64 { score = score - (gap.to_i64() * 3i64) }
+                }
+                last = hi
+                hi = hi + 1u64
+                found = true
+                break
+            }
+            hi = hi + 1u64
+        }
+        if !found { return -1i64 }
+        ni = ni + 1u64
+    }
+    if score <= 0i64 { 1i64 } else { score }
+}
+
+fn has_exact_match(app: App) -> bool {
+    for i in 0..app.all_entries.len() {
+        if app.all_entries[i].name == app.query || app.all_entries[i].display == app.query {
+            return true
+        }
+    }
+    false
+}
+
+fn App.update_search(mut app: App) {
+    app.filtered.clear()
+    if app.query.len() == 0u64 {
+        for i in 0..app.all_entries.len() {
+            app.filtered.push(app.all_entries[i].clone())
+        }
+    } else {
+        for i in 0..app.all_entries.len() {
+            let score = fuzzy_score(app.all_entries[i].name.clone(), app.query.clone())
+            if score >= 0i64 {
+                let e = app.all_entries[i].clone()
+                e.score = score
+                app.filtered.push(e)
+                let j = app.filtered.len() - 1u64
+                if j > 0u64 && app.filtered[j].score > app.filtered[j - 1u64].score {
+                    let tmp = app.filtered[j].clone()
+                    app.filtered[j] = app.filtered[j - 1u64].clone()
+                    app.filtered[j - 1u64] = tmp
+                }
+            }
+        }
+    }
+    app.show_new_option = app.query.len() > 0u64 && !has_exact_match(app)
+    app.selected_index = 0u64
+}
+
+fn selected_entry(app: App) -> Option<Entry> {
+    if app.selected_index < app.filtered.len() {
+        Option.Some { value: app.filtered[app.selected_index].clone() }
+    } else {
+        Option.None {}
+    }
+}
+
+fn selected_is_new(app: App) -> bool {
+    app.show_new_option && app.selected_index >= app.filtered.len()
+}
+
+fn max_index(app: App) -> u64 {
+    if app.show_new_option {
+        app.filtered.len()
+    } else if app.filtered.len() == 0u64 {
+        0u64
+    } else {
+        app.filtered.len() - 1u64
+    }
+}
+
+fn App.switch_tab(mut app: App, idx: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc } {
+    if app.tries_dirs.len() == 0u64 { return }
+    app.active_tab = idx % app.tries_dirs.len()
+    app.query = ""
+    app.selected_index = 0u64
+    app.load_entries()
+}
+
+fn App.delete_selected(mut app: App) needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    match selected_entry(app) {
+        Option.None {} => {}
+        Option.Some { value } => {
+            let name = value.name.clone()
+            let target = try_rs.utils.join_path(app.base_path.clone(), name)
+            let cwd = cwd_string()
+            let cwd_l = try_rs.utils.to_ascii_lower(cwd.clone())
+            let target_l = try_rs.utils.to_ascii_lower(target.clone())
+            if cwd_l.len() >= target_l.len() && cwd_l[0..target_l.len()] == target_l {
+                app.status_message = Option.Some { value: "Cannot delete the current directory" }
+                return
+            }
+            try_rs.utils.remove_all(target.clone())
+            if !try_rs.utils.path_exists(target.clone()) {
+                app.status_message = Option.Some { value: "Deleted: ${target}" }
+            } else {
+                app.status_message = Option.Some { value: "Error deleting: ${target}" }
+            }
+            app.load_entries()
+        }
+    }
+}
+
+fn App.rename_selected(mut app: App) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc } {
+    let new_name: str = app.rename_input.trim().clone()
+    if new_name.len() == 0u64 {
+        app.status_message = Option.Some { value: "Rename cancelled: name is empty" }
+        return
+    }
+    if !try_rs.utils.is_valid_folder_name(new_name.clone()) {
+        app.status_message = Option.Some { value: "Rename cancelled: name must not contain path separators" }
+        return
+    }
+    match selected_entry(app) {
+        Option.None {} => {}
+        Option.Some { value } => {
+            let old_name = value.name.clone()
+            if new_name == old_name { return }
+            let old_path = try_rs.utils.join_path(app.base_path.clone(), old_name.clone())
+            let new_path = try_rs.utils.join_path(app.base_path.clone(), new_name.clone())
+            if try_rs.utils.path_exists(new_path.clone()) && !try_rs.utils.eq_ignore_case(old_name.clone(), new_name.clone()) {
+                app.status_message = Option.Some { value: "Error: '${new_name}' already exists" }
+                return
+            }
+            if !try_rs.utils.path_exists(old_path.clone()) {
+                app.status_message = Option.Some { value: "Error: source folder no longer exists" }
+                return
+            }
+            if try_rs.utils.eq_ignore_case(old_name.clone(), new_name.clone()) && old_name != new_name {
+                let tmp = try_rs.utils.join_path(app.base_path.clone(), ".try-rs-rename-tmp")
+                try_rs.utils.rename_path(old_path.clone(), tmp.clone())
+                try_rs.utils.rename_path(tmp, new_path.clone())
+            } else {
+                try_rs.utils.rename_path(old_path.clone(), new_path.clone())
+            }
+            app.status_message = Option.Some { value: "Renamed '${old_name}' -> '${new_name}'" }
+            app.load_entries()
+        }
+    }
+}
+
+fn App.move_selected(mut app: App) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc } {
+    if app.tries_dirs.len() < 2u64 {
+        app.status_message = Option.Some { value: "No other tries directory" }
+        return
+    }
+    match selected_entry(app) {
+        Option.None {} => {}
+        Option.Some { value } => {
+            let target_idx = app.move_target % app.tries_dirs.len()
+            if target_idx == app.active_tab {
+                app.status_message = Option.Some { value: "Folder is already in this directory" }
+                return
+            }
+            let name = value.name.clone()
+            let src = try_rs.utils.join_path(app.base_path.clone(), name.clone())
+            let dst = try_rs.utils.join_path(app.tries_dirs[target_idx].clone(), name.clone())
+            if !try_rs.utils.path_exists(src.clone()) {
+                app.status_message = Option.Some { value: "Error: source folder no longer exists" }
+                return
+            }
+            if try_rs.utils.path_exists(dst.clone()) {
+                app.status_message = Option.Some { value: "Folder already exists in target" }
+                return
+            }
+            try_rs.utils.rename_path(src.clone(), dst.clone())
+            if try_rs.utils.path_exists(dst.clone()) {
+                let dest_dir = app.tries_dirs[target_idx].clone()
+                app.status_message = Option.Some { value: "Moved ${name} to ${dest_dir}" }
+                app.load_entries()
+            } else {
+                app.status_message = Option.Some { value: "Error moving folder" }
+            }
+        }
+    }
+}
+
+fn App.save_theme(mut app: App) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let cfg = try_rs.config.AppConfig {
+        tries_dirs: app.tries_dirs.clone(),
+        active_tab: app.active_tab,
+        theme: app.theme.clone(),
+        editor_cmd: app.editor_cmd.clone(),
+        config_path: app.config_path.clone(),
+        apply_date_prefix: app.apply_date_prefix,
+        date_prefix_format: app.date_prefix_format.clone(),
+        name_separator: app.name_separator.clone(),
+        transparent_background: app.transparent_background,
+        show_disk: app.show_disk,
+        show_preview: app.show_preview,
+        show_legend: app.show_legend,
+        show_right_panel: Option.Some { value: app.right_panel_visible },
+        right_panel_width: app.right_panel_width,
+    }
+    let theme_name = app.theme.name.clone()
+    try_rs.config.save_app_config(cfg, theme_name)
+    app.status_message = Option.Some { value: "Theme saved." }
+}
+
+fn ansi_fg(c: tui.Color) -> str {
+    let raw = c.raw
+    let tag = raw >> 24u32
+    let out: str = "\u{1b}["
+    if tag == 3u32 {
+        let r = (raw >> 16u32) & 0xffu32
+        let g = (raw >> 8u32) & 0xffu32
+        let b = raw & 0xffu32
+        out.push("38;2;")
+        std.text.push_u64(mut out, r.to_u64())
+        out.push(";")
+        std.text.push_u64(mut out, g.to_u64())
+        out.push(";")
+        std.text.push_u64(mut out, b.to_u64())
+        out.push("m")
+    } else if tag == 2u32 {
+        out.push("38;5;")
+        std.text.push_u64(mut out, (raw & 0xffu32).to_u64())
+        out.push("m")
+    } else if tag == 1u32 {
+        let idx = raw & 0xffu32
+        let code: u32 = if idx < 8u32 { 30u32 + idx } else { 90u32 + (idx - 8u32) }
+        std.text.push_u64(mut out, code.to_u64())
+        out.push("m")
+    } else {
+        out.push("0m")
+    }
+    out
+}
+
+fn ansi_bg(c: tui.Color) -> str {
+    let raw = c.raw
+    let tag = raw >> 24u32
+    let out: str = "\u{1b}["
+    if tag == 3u32 {
+        let r = (raw >> 16u32) & 0xffu32
+        let g = (raw >> 8u32) & 0xffu32
+        let b = raw & 0xffu32
+        out.push("48;2;")
+        std.text.push_u64(mut out, r.to_u64())
+        out.push(";")
+        std.text.push_u64(mut out, g.to_u64())
+        out.push(";")
+        std.text.push_u64(mut out, b.to_u64())
+        out.push("m")
+    } else if tag == 2u32 {
+        out.push("48;5;")
+        std.text.push_u64(mut out, (raw & 0xffu32).to_u64())
+        out.push("m")
+    } else if tag == 1u32 {
+        let idx = raw & 0xffu32
+        let code: u32 = if idx < 8u32 { 40u32 + idx } else { 100u32 + (idx - 8u32) }
+        std.text.push_u64(mut out, code.to_u64())
+        out.push("m")
+    } else {
+        out.push("0m")
+    }
+    out
+}
+
+fn clip_to(s: str, max: u64) -> str {
+    if max == 0u64 { return "" }
+    if s.len() <= max { return s.clone() }
+    let at = s.floor_char_boundary(max)
+    s[0..at].clone()
+}
+
+fn date_of(ns: u64) -> str needs { std.sys.Clock } {
+    let ts = std.time.Timestamp { ns: ns.to_i64() }
+    let dt = try { std.time.local(ts)? } catch { std.sys.IoError { .. } => std.time.utc(ts) }
+    std.time.format_civil(dt, "%Y-%m-%d")
+}
+
+fn icon_for(e: Entry) -> str {
+    if e.is_current { return "*" }
+    if e.is_git { return "g" }
+    if e.is_rust { return "r" }
+    if e.is_go { return "o" }
+    if e.is_python { return "p" }
+    if e.is_maven { return "m" }
+    if e.is_node { return "n" }
+    "d"
+}
+
+fn push_header(mut frame: std.bytes.Bytes, app: App, title: str) {
+    frame.push_str(ansi_bg(app.theme.list_highlight_bg))
+    frame.push_str(ansi_fg(app.theme.list_highlight_fg))
+    frame.push_str(" ")
+    frame.push_str(title)
+    frame.push_str(" | ")
+    frame.push_str("try-rs")
+    frame.push_str(" | tabs ")
+    frame.push_u64(app.active_tab + 1u64)
+    frame.push_str("/")
+    frame.push_u64(app.tries_dirs.len())
+    frame.push_str(" | theme ")
+    frame.push_str(app.theme.name.clone())
+    frame.push_str(" | query ")
+    frame.push_str(app.query.clone())
+    frame.push_str(" ")
+    frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
+}
+
+fn push_footer(mut frame: std.bytes.Bytes, app: App) {
+    frame.push_str("\u{1b}[0m")
+    frame.push_str(ansi_fg(app.theme.helpers_colors))
+    frame.push_str("\u{1b}[K")
+    if app.mode == 2u64 {
+        frame.push_str(" Rename: ")
+        frame.push_str(app.rename_input.clone())
+        frame.push_str("_   (Enter confirm, Esc cancel)")
+    } else if app.mode == 3u64 {
+        frame.push_str(" Theme select: Up/Down choose, Enter save, Space transparent, Esc cancel")
+    } else if app.mode == 4u64 {
+        frame.push_str(" About: try-rs for Blood - workspace manager for temporary experiments")
+    } else if app.status_message is Option.Some {
+        match app.status_message {
+            Option.Some { value } => {
+                frame.push_str(ansi_fg(app.theme.status_message))
+                frame.push_str(" ")
+                frame.push_str(value)
+            }
+            Option.None {} => {}
+        }
+    } else {
+        frame.push_str(" Enter Select | Ctrl+D Del | Ctrl+R Rename | Ctrl+E Edit | Ctrl+T Theme | Ctrl+A About | Alt+M Move | Alt+P Panel | Esc Quit")
+    }
+    frame.push_str("\u{1b}[0m")
+}
+
+fn App.draw(mut app: App, mut host: terminal.Host) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Clock } {
+    let ws = host.size()
+    if ws.ws_col > 0u16 { app.cols = ws.ws_col.to_u32() }
+    if ws.ws_row > 0u16 { app.rows = ws.ws_row.to_u32() }
+    let cols: u64 = app.cols.to_u64()
+    let rows: u64 = app.rows.to_u64()
+    let frame = std.bytes.Bytes.with_capacity(cols * rows * 8u64 + 512u64)
+    frame.push_str("\u{1b}[H")
+    if app.mode == 3u64 {
+        push_header(mut frame, app, " Select Theme ")
+        let start: u64 = if app.theme_index > rows / 2u64 { app.theme_index - rows / 2u64 } else { 0u64 }
+        let shown: u64 = 0u64
+        for i in 0..app.available_themes.len() {
+            if i >= start && shown + 6u64 < rows {
+                let t = app.available_themes[i]
+                if i == app.theme_index {
+                    frame.push_str(ansi_bg(app.theme.list_highlight_bg))
+                    frame.push_str(ansi_fg(app.theme.list_selected_fg))
+                    frame.push_str(">> ")
+                } else {
+                    frame.push_str("\u{1b}[0m")
+                    frame.push_str(ansi_fg(app.theme.list_highlight_fg))
+                    frame.push_str("   ")
+                }
+                frame.push_str(t.name.clone())
+                frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
+                shown = shown + 1u64
+            }
+        }
+        frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
+        frame.push_str(ansi_fg(app.theme.popup_text))
+        frame.push_str(if app.transparent_background is Option.Some { " [x] Transparent Background (Space to toggle)" } else { " [ ] Transparent Background (Space to toggle)" })
+        frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
+        push_footer(mut frame, app)
+        frame.push_str("\u{1b}[J")
+        let _ok = host.write(frame.view_of())
+        return
+    }
+    push_header(mut frame, app, "")
+    let list_rows: u64 = if rows > 5u64 { rows - 5u64 } else { 1u64 }
+    let total_rows = app.filtered.len() + (if app.show_new_option { 1u64 } else { 0u64 })
+    let scroll: u64 = if app.selected_index >= list_rows { app.selected_index - list_rows + 1u64 } else { 0u64 }
+    let end_row: u64 = if scroll + list_rows < total_rows { scroll + list_rows } else { total_rows }
+    let drawn: u64 = 0u64
+    for i in scroll..end_row {
+        let selected = i == app.selected_index
+        if i < app.filtered.len() {
+            let e = app.filtered[i].clone()
+            if selected {
+                frame.push_str(ansi_bg(app.theme.list_highlight_bg))
+                frame.push_str(ansi_fg(app.theme.list_selected_fg))
+                frame.push_str("> ")
+            } else {
+                frame.push_str("\u{1b}[0m")
+                let fg: tui.Color = if e.is_current { app.theme.list_match_fg } else { app.theme.list_date }
+                frame.push_str(ansi_fg(fg))
+                frame.push_str("  ")
+            }
+            frame.push_str("[")
+            frame.push_str(icon_for(e.clone()))
+            frame.push_str("] ")
+            frame.push_str(date_of(e.modified_ns))
+            frame.push_str("  ")
+            frame.push_str(clip_to(e.display.clone(), if cols > 30u64 { cols - 30u64 } else { 10u64 }))
+            if e.is_current { frame.push_str(" (cwd)") }
+        } else {
+            if selected {
+                frame.push_str(ansi_bg(app.theme.list_highlight_bg))
+                frame.push_str(ansi_fg(app.theme.list_selected_fg))
+                frame.push_str("> ")
+            } else {
+                frame.push_str("\u{1b}[0m")
+                frame.push_str(ansi_fg(app.theme.list_match_fg))
+                frame.push_str("  ")
+            }
+            frame.push_str("[+] Create new: ")
+            frame.push_str(app.query)
+            frame.push_str(" ")
+        }
+        frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
+        drawn = drawn + 1u64
+    }
+    while drawn < list_rows {
+        frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
+        drawn = drawn + 1u64
+    }
+    frame.push_str("\u{1b}[0m")
+    frame.push_str(ansi_fg(app.theme.preview_title))
+    frame.push_str("\u{1b}[K")
+    match selected_entry(app) {
+        Option.Some { value } => {
+            frame.push_str(" Path: ")
+            frame.push_str(clip_to(try_rs.utils.join_path(app.base_path.clone(), value.name.clone()), cols))
+        }
+        Option.None {} => {
+            frame.push_str(" Search: ")
+            frame.push_str(app.query.clone())
+            frame.push_str("   (Enter creates when no match)")
+        }
+    }
+    frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
+    if app.mode == 1u64 {
+        frame.push_str(ansi_bg(app.theme.popup_bg))
+        frame.push_str(ansi_fg(app.theme.popup_text))
+        frame.push_str(" WARNING Delete '")
+        match selected_entry(app) {
+            Option.Some { value } => frame.push_str(value.name.clone()),
+            Option.None {} => {}
+        }
+        frame.push_str("'? (y/n) ")
+        frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
+    } else if app.mode == 4u64 {
+        frame.push_str(ansi_fg(app.theme.popup_text))
+        frame.push_str(" About: try-rs workspace manager ported to Blood. Version 0.1.0.")
+        frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
+    } else {
+        frame.push_str("\u{1b}[K\r\n")
+    }
+    if app.mode == 2u64 {
+        frame.push_str(ansi_bg(app.theme.popup_bg))
+        frame.push_str(ansi_fg(app.theme.popup_text))
+        frame.push_str(" Rename: ")
+        frame.push_str(app.rename_input.clone())
+        frame.push_str("_ ")
+        frame.push_str("\u{1b}[0m\u{1b}[K\r\n")
+    } else {
+        frame.push_str("\u{1b}[K\r\n")
+    }
+    push_footer(mut frame, app)
+    frame.push_str("\u{1b}[J")
+    let _ok = host.write(frame.view_of())
+}
+
+fn is_ctrl(code: u32, mods: u8, letter: u32, byte: u32) -> bool {
+    if code == byte { return true }
+    if (mods & 4u8) != 0u8 && (code == letter || code == letter + 32u32) { return true }
+    false
+}
+
+fn trim_last_char(s: str) -> str {
+    if s.len() == 0u64 { return "" }
+    let at = std.text.char_start_before(s, s.len())
+    s[0..at].clone()
+}
+
+fn App.handle_key(mut app: App, code: u32, mods: u8) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc, std.sys.Clock } {
+    app.status_message = Option.None {}
+    if app.mode == 1u64 {
+        let lower: u32 = if code >= 65u32 && code <= 90u32 { code + 32u32 } else { code }
+        if lower == 'y' { app.delete_selected(); app.mode = 0u64 }
+        else if lower == 'n' || code == 27u32 { app.mode = 0u64 }
+        else if is_ctrl(code, mods, 'c', 3u32) { app.should_quit = true }
+        return
+    }
+    if app.mode == 2u64 {
+        if code == 13u32 || code == 10u32 {
+            app.rename_selected()
+            app.mode = 0u64
+        } else if code == 27u32 || is_ctrl(code, mods, 'c', 3u32) {
+            app.mode = 0u64
+        } else if code == 127u32 || code == 8u32 {
+            app.rename_input = trim_last_char(app.rename_input.clone())
+        } else if (mods & 4u8) == 0u8 || (mods & 2u8) != 0u8 {
+            let c = std.text.from_scalar(code)
+            app.rename_input.push(c)
+        }
+        return
+    }
+    if app.mode == 3u64 {
+        if code == 27u32 || is_ctrl(code, mods, 'c', 3u32) {
+            app.theme = app.original_theme.clone()
+            app.mode = 0u64
+        } else if code == 57352u32 || code == 'k' || code == 'p' {
+            if app.theme_index > 0u64 { app.theme_index = app.theme_index - 1u64 }
+            if app.theme_index < app.available_themes.len() {
+                app.theme = app.available_themes[app.theme_index].clone()
+            }
+        } else if code == 57353u32 || code == 'j' || code == 'n' {
+            if app.theme_index + 1u64 < app.available_themes.len() { app.theme_index = app.theme_index + 1u64 }
+            if app.theme_index < app.available_themes.len() {
+                app.theme = app.available_themes[app.theme_index].clone()
+            }
+        } else if code == ' ' {
+            app.transparent_background = match app.transparent_background {
+                Option.Some { value } => Option.Some { value: !value },
+                Option.None {} => Option.Some { value: true },
+            }
+        } else if code == 13u32 || code == 10u32 {
+            app.save_theme()
+            app.mode = 0u64
+        }
+        return
+    }
+    if app.mode == 4u64 {
+        if code == 27u32 || code == 13u32 || code == 10u32 || code == 'q' || code == ' ' {
+            app.mode = 0u64
+        }
+        return
+    }
+    if app.mode == 5u64 {
+        if code == 27u32 || is_ctrl(code, mods, 'c', 3u32) {
+            app.mode = 0u64
+        } else if code == 57352u32 || code == 'k' || code == 'p' {
+            if app.move_target > 0u64 { app.move_target = app.move_target - 1u64 }
+        } else if code == 57353u32 || code == 'j' || code == 'n' {
+            if app.move_target + 1u64 < app.tries_dirs.len() { app.move_target = app.move_target + 1u64 }
+        } else if code == 13u32 || code == 10u32 {
+            app.move_selected()
+            app.mode = 0u64
+        }
+        return
+    }
+    // Normal mode
+    if code == 27u32 || is_ctrl(code, mods, 'c', 3u32) {
+        app.should_quit = true
+        return
+    }
+    if is_ctrl(code, mods, 'd', 4u32) {
+        if app.filtered.len() > 0u64 && !selected_is_new(app) { app.mode = 1u64 }
+        return
+    }
+    if is_ctrl(code, mods, 'r', 18u32) {
+        if app.filtered.len() > 0u64 && !selected_is_new(app) {
+            match selected_entry(app) {
+                Option.Some { value } => { app.rename_input = value.name.clone() }
+                Option.None {} => {}
+            }
+            app.mode = 2u64
+        }
+        return
+    }
+    if is_ctrl(code, mods, 'e', 5u32) {
+        match app.editor_cmd {
+            Option.None {} => { app.status_message = Option.Some { value: "No editor configured in config.toml" } }
+            Option.Some { .. } => {
+                if selected_is_new(app) {
+                    if app.query.len() > 0u64 {
+                        app.final_kind = 2u64
+                        app.final_name = app.query.clone()
+                        app.wants_editor = true
+                        app.should_quit = true
+                    }
+                } else {
+                    match selected_entry(app) {
+                        Option.Some { value } => {
+                            app.final_kind = 1u64
+                            app.final_name = value.name.clone()
+                            app.wants_editor = true
+                            app.should_quit = true
+                        }
+                        Option.None {} => {
+                            if app.query.len() > 0u64 {
+                                app.final_kind = 2u64
+                                app.final_name = app.query.clone()
+                                app.wants_editor = true
+                                app.should_quit = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    if is_ctrl(code, mods, 't', 20u32) {
+        app.original_theme = app.theme.clone()
+        app.theme_index = try_rs.themes.index_of(app.available_themes.clone(), app.theme.name.clone())
+        app.mode = 3u64
+        return
+    }
+    if is_ctrl(code, mods, 'a', 1u32) {
+        app.mode = 4u64
+        return
+    }
+    if (mods & 2u8) != 0u8 && (code == 'm' || code == 77u32) {
+        if app.filtered.len() > 0u64 && !selected_is_new(app) {
+            app.move_target = if app.tries_dirs.len() > 1u64 { (app.active_tab + 1u64) % app.tries_dirs.len() } else { 0u64 }
+            app.mode = 5u64
+        } else {
+            app.status_message = Option.Some { value: "No folder selected to move" }
+        }
+        return
+    }
+    if (mods & 2u8) != 0u8 && (code == 'p' || code == 80u32) {
+        app.right_panel_visible = !app.right_panel_visible
+        return
+    }
+    if is_ctrl(code, mods, 'u', 21u32) {
+        app.query = ""
+        app.update_search()
+        return
+    }
+    if (mods & 4u8) != 0u8 {
+        if code == 'k' || code == 107u32 || code == 'p' || code == 112u32 {
+            if app.selected_index > 0u64 { app.selected_index = app.selected_index - 1u64 }
+        } else if code == 'j' || code == 106u32 || code == 'n' || code == 110u32 {
+            if app.selected_index < max_index(app) { app.selected_index = app.selected_index + 1u64 }
+        }
+        return
+    }
+    if code == 127u32 || code == 8u32 {
+        app.query = trim_last_char(app.query.clone())
+        app.update_search()
+        return
+    }
+    if code == 57352u32 {
+        if app.selected_index > 0u64 { app.selected_index = app.selected_index - 1u64 }
+        return
+    }
+    if code == 57353u32 {
+        if app.selected_index < max_index(app) { app.selected_index = app.selected_index + 1u64 }
+        return
+    }
+    if code == 57350u32 {
+        if app.tries_dirs.len() > 1u64 {
+            let prev = if app.active_tab == 0u64 { app.tries_dirs.len() - 1u64 } else { app.active_tab - 1u64 }
+            app.switch_tab(prev)
+        }
+        return
+    }
+    if code == 57351u32 || code == 9u32 {
+        if app.tries_dirs.len() > 1u64 {
+            app.switch_tab((app.active_tab + 1u64) % app.tries_dirs.len())
+        }
+        return
+    }
+    if code == 13u32 || code == 10u32 {
+        if selected_is_new(app) {
+            app.final_kind = 2u64
+            app.final_name = app.query.clone()
+        } else {
+            match selected_entry(app) {
+                Option.Some { value } => {
+                    app.final_kind = 1u64
+                    app.final_name = value.name.clone()
+                }
+                Option.None {} => {
+                    if app.query.len() > 0u64 {
+                        app.final_kind = 2u64
+                        app.final_name = app.query.clone()
+                    }
+                }
+            }
+        }
+        app.should_quit = true
+        return
+    }
+    if (mods & 4u8) == 0u8 || (mods & 2u8) != 0u8 {
+        if code >= 0x20u32 && code != 127u32 {
+            let c = std.text.from_scalar(code)
+            app.query.push(c)
+            app.update_search()
+        }
+    }
+}
+
+pub fn run_app(cfg: try_rs.config.AppConfig) -> TuiResult needs { std.mem.Arena, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let app = new_app(cfg)
+    app.original_theme = app.theme.clone()
+    app.load_entries()
+    let opts = terminal.HostOptions { mouse: false, kitty: false, probes: false, inline: 0u16 }
+    let host = terminal.host_open_fds(0i32, 2i32, opts)
+    if !terminal.Host.is_tty(host) {
+        terminal.Host.close(move host)
+        return TuiResult { kind: 0u64, name: "", open_editor: false, tab: app.active_tab, theme_name: app.theme.name.clone() }
+    }
+    let stream = terminal.input_stream()
+    let rx = std.bytes.Bytes.with_capacity(4096u64)
+    let ws = host.size()
+    if ws.ws_col > 0u16 { app.cols = ws.ws_col.to_u32() }
+    if ws.ws_row > 0u16 { app.rows = ws.ws_row.to_u32() }
+    app.draw(mut host)
+    while !app.should_quit {
+        let deadline: u64 = stream.wait_deadline(host.now() + 500_000_000u64)
+        let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
+        let n: i64 = host.read(deadline, mut buf)
+        if n > 0i64 {
+            rx.push_bytes(buf[0..n.to_u64()])
+            if terminal.Host.last_read_was_report(host) {
+                let ev = terminal.decode_host_report(mut stream, rx.view_of(), host.now())
+                match ev {
+                    terminal.Event.Resize { cols, rows, .. } => {
+                        app.cols = cols
+                        app.rows = rows
+                    }
+                    _ => {}
+                }
+                terminal.compact_input(mut stream, mut rx)
+                app.draw(mut host)
+            } else {
+                let changed: bool = false
+                loop {
+                    let ev = terminal.decode(mut stream, rx.view_of(), host.now())
+                    match ev {
+                        terminal.Event.None {} => { break }
+                        terminal.Event.Key { code, mods, kind, .. } => {
+                            if kind != 3u8 {
+                                app.handle_key(code, mods)
+                                changed = true
+                                if app.should_quit { break }
+                            }
+                        }
+                        terminal.Event.Resize { cols, rows, .. } => {
+                            app.cols = cols
+                            app.rows = rows
+                            changed = true
+                        }
+                        terminal.Event.Paste { .. } => {}
+                        _ => {}
+                    }
+                }
+                terminal.compact_input(mut stream, mut rx)
+                if changed || app.should_quit {
+                    if app.should_quit { break }
+                    app.draw(mut host)
+                }
+            }
+        } else if n < 0i64 {
+            break
+        }
+    }
+    let _st = terminal.Host.close(move host)
+    TuiResult {
+        kind: app.final_kind,
+        name: app.final_name.clone(),
+        open_editor: app.wants_editor,
+        tab: app.active_tab,
+        theme_name: app.theme.name.clone(),
+    }
+}
