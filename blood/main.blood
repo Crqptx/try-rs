@@ -1,0 +1,454 @@
+namespace try_rs
+
+const VERSION: str = "1.7.20"
+
+fn out(text: str) needs { std.os.Libc } {
+    let _ = try { std.os.print(text)?; true } catch { std.os.Errno { .. } => false }
+}
+
+fn err(text: str) needs { std.os.Libc } {
+    let _ = try { std.os.eprint(text)?; true } catch { std.os.Errno { .. } => false }
+}
+
+fn env_var(name: str) -> Option<str> needs { std.sys.Env } {
+    let v: str = try { std.os.env(name)? } catch { std.NotFound { .. } => return Option.None {} }
+    if v.len() == 0u64 { Option.None {} } else { Option.Some { value: v } }
+}
+
+fn help_text() -> str {
+    "try-rs ${VERSION}\nA blazing fast, Blood-based workspace manager for your temporary experiments.\n\nUsage: try-rs [OPTIONS] [NAME_OR_URL] [DESTINATION] [WORDS]...\n\nArguments:\n  <NAME_OR_URL>   Create or jump to an experiment / Clone a git URL or GitHub pull request URL\n  <DESTINATION>   Destination folder name when cloning; otherwise part of the name\n\nOptions:\n  --setup <SHELL>         Generate shell integration code (fish, zsh, bash, nu, powershell)\n  --setup-stdout <SHELL>  Print shell integration code to stdout\n  --setup-clear           Remove shell integration for installed shells\n  --completions <SHELL>   Generate shell completion script\n  -f, --full-clone        Perform a full clone instead of shallow clone\n  -w, --worktree <NAME>   Create a git worktree from the current repository\n  --inline-picker         Render picker inline (accepted)\n  --inline-height <LINES> Inline picker height\n  --show-disk/--hide-disk\n  --show-preview/--hide-preview\n  --show-legend/--hide-legend\n  --show-right-panel/--hide-right-panel\n  -h, --help              Show help\n  -V, --version           Show version\n"
+}
+
+fn shell_path(path: str) -> str needs { std.sys.Env } {
+    let shell: str = match env_var("TRY_RS_SHELL") {
+        Option.Some { value } => value,
+        Option.None {} => {
+            match env_var("SHELL") {
+                Option.Some { value } => value,
+                Option.None {} => if std.os.target_os() == 2u8 { "powershell" } else { "bash" },
+            }
+        }
+    }
+    try_rs.utils.quote_shell_path(path, shell)
+}
+
+fn print_cd_or_editor(path: str, open_editor: bool, editor: Option<str>) needs { std.os.Libc, std.sys.Env } {
+    let shell: str = match env_var("TRY_RS_SHELL") {
+        Option.Some { value } => value,
+        Option.None {} => match try_rs.utils.detect_shell() {
+            Option.Some { value } => value,
+            Option.None {} => if std.os.target_os() == 2u8 { "powershell" } else { "bash" },
+        },
+    }
+    let low = try_rs.utils.to_ascii_lower(shell)
+    if open_editor {
+        match editor {
+            Option.Some { value } => {
+                out("${value} ${shell_path(path.clone())}\n")
+                return
+            }
+            Option.None {} => {}
+        }
+    }
+    if low == "nu" {
+        out("cd ${path}\n")
+    } else if low == "powershell" || low == "pwsh" {
+        out("Set-Location -LiteralPath ${shell_path(path)}\n")
+    } else {
+        out("cd ${shell_path(path)}\n")
+    }
+}
+
+fn matching_folders(name: str, dir: str, date_format: Option<str>) -> Vec<(str, str)> needs { std.os.Libc } {
+    let result: Vec<(str, str)> = std.Vec.new()
+    let listing = try { std.os.list_dir(dir.clone())? } catch { std.os.Errno { .. } => return result }
+    for i in 0..listing.len() {
+        let e = listing[i]
+        if e.kind is std.sys.FileKind.Dir {
+            if e.name == name {
+                result.push((dir.clone(), e.name.clone()))
+            } else {
+                match try_rs.utils.extract_prefix_date_with_format(e.name, date_format) {
+                    Option.Some { value } => {
+                        if value == name {
+                            result.push((dir.clone(), e.name.clone()))
+                        }
+                    }
+                    Option.None {} => {}
+                }
+            }
+        }
+    }
+    result
+}
+
+fn create_new_folder(name: str, tries_dir: str, cfg: try_rs.config.AppConfig, open_editor: bool) needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let sep = try_rs.utils.normalize_name_separator(match cfg.name_separator {
+        Option.Some { value } => value,
+        Option.None {} => try_rs.utils.DEFAULT_NAME_SEPARATOR.clone(),
+    })
+    let new_name = try_rs.utils.apply_name_separator(name, sep)
+    let final_name = new_name.clone()
+    if cfg.apply_date_prefix is Option.Some { value: true } {
+        let date_prefix = try_rs.utils.generate_prefix_date(cfg.date_prefix_format.clone())
+        let prefix_sep = "${date_prefix}${sep}"
+        let already = final_name == date_prefix || final_name.starts_with(prefix_sep)
+        if !already {
+            final_name = try_rs.utils.prefix_with_date(final_name, cfg.date_prefix_format.clone(), sep)
+        }
+    }
+    let path = try_rs.utils.join_path(tries_dir, final_name)
+    if !try_rs.utils.path_exists(path.clone()) { try_rs.utils.make_dir_all(path.clone()) }
+    print_cd_or_editor(path, open_editor, cfg.editor_cmd)
+}
+
+fn clone_repo(url: str, destination: Option<str>, full_clone: bool, tries_dir: str, cfg: try_rs.config.AppConfig, open_editor: bool) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+    let sep = try_rs.utils.normalize_name_separator(match cfg.name_separator {
+        Option.Some { value } => value,
+        Option.None {} => try_rs.utils.DEFAULT_NAME_SEPARATOR.clone(),
+    })
+    let clone_url = url.clone()
+    let pr_number: u64 = 0u64
+    let is_pr = false
+    match try_rs.utils.parse_github_pull_request_url(url.clone()) {
+        Option.Some { value } => {
+            let (u, n) = value
+            clone_url = u
+            pr_number = n
+            is_pr = true
+        }
+        Option.None {} => {}
+    }
+    let repo_name = try_rs.utils.extract_repo_name(clone_url.clone())
+    let base_name = match destination {
+        Option.Some { value } => try_rs.utils.apply_name_separator(value, sep.clone()),
+        Option.None {} => repo_name,
+    }
+    let folder_name = base_name.clone()
+    if cfg.apply_date_prefix is Option.Some { value: true } {
+        folder_name = try_rs.utils.prefix_with_date(folder_name, cfg.date_prefix_format.clone(), sep)
+    }
+    let new_path = try_rs.utils.join_path(tries_dir, folder_name.clone())
+    err("Cloning ${url} into ${folder_name}...\n")
+    let args: Vec<str> = std.Vec.new()
+    args.push("clone")
+    if !full_clone {
+        args.push("--depth")
+        args.push("1")
+        args.push("--shallow-submodules")
+    }
+    args.push(clone_url)
+    args.push(new_path.clone())
+    args.push("--recurse-submodules")
+    args.push("--no-single-branch")
+    let (ok, _log) = try_rs.utils.run_git(args, "")
+    if !ok {
+        err("Failed to clone the repository\n")
+        return false
+    }
+    if is_pr {
+        let fargs: Vec<str> = std.Vec.new()
+        fargs.push("-C")
+        fargs.push(new_path.clone())
+        fargs.push("fetch")
+        fargs.push("origin")
+        let pull_ref: str = "pull/"
+        std.text.push_u64(mut pull_ref, pr_number)
+        pull_ref.push("/head")
+        fargs.push(pull_ref)
+        let (fok, _l) = try_rs.utils.run_git(fargs, "")
+        if !fok {
+            err("Failed to fetch GitHub pull request\n")
+            return false
+        }
+        let cargs: Vec<str> = std.Vec.new()
+        cargs.push("-C")
+        cargs.push(new_path.clone())
+        cargs.push("checkout")
+        cargs.push("--detach")
+        cargs.push("FETCH_HEAD")
+        let (cok, _l2) = try_rs.utils.run_git(cargs, "")
+        if !cok {
+            err("Failed to check out GitHub pull request\n")
+            return false
+        }
+    }
+    print_cd_or_editor(new_path, open_editor, cfg.editor_cmd)
+    true
+}
+
+fn handle_worktree(branch_name: str, tries_dir: str, cfg: try_rs.config.AppConfig) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+    if !try_rs.utils.is_inside_git_repo(".") {
+        err("Error: Not inside a git repository.\nThe -w/--worktree option only works inside a git repository.\n")
+        return 1u8
+    }
+    let sep = try_rs.utils.normalize_name_separator(match cfg.name_separator {
+        Option.Some { value } => value,
+        Option.None {} => try_rs.utils.DEFAULT_NAME_SEPARATOR.clone(),
+    })
+    let folder_name = branch_name.clone()
+    if cfg.apply_date_prefix is Option.Some { value: true } {
+        folder_name = try_rs.utils.prefix_with_date(folder_name, cfg.date_prefix_format.clone(), sep)
+    }
+    let new_path = try_rs.utils.join_path(tries_dir, folder_name)
+    if try_rs.utils.path_exists(new_path.clone()) {
+        err("Worktree at '${branch_name}' already exists.\n")
+        print_cd_or_editor(new_path, false, Option.None {})
+        return 0u8
+    }
+    let showargs: Vec<str> = std.Vec.new()
+    showargs.push("show-ref")
+    showargs.push("refs/heads/${branch_name}")
+    let (branch_exists, _) = try_rs.utils.run_git(showargs, "")
+    let args: Vec<str> = std.Vec.new()
+    args.push("worktree")
+    args.push("add")
+    if branch_exists {
+        args.push(new_path.clone())
+        args.push(branch_name.clone())
+    } else {
+        args.push("-b")
+        args.push(branch_name.clone())
+        args.push(new_path.clone())
+    }
+    let (ok, _log) = try_rs.utils.run_git(args, "")
+    if !ok {
+        err("Failed to create worktree.\n")
+        return 1u8
+    }
+    print_cd_or_editor(new_path, false, Option.None {})
+    0u8
+}
+
+fn value_of(arg: str, args: Vec<str>, i: u64) -> (str, u64) {
+    if arg.contains("=") {
+        let pos = arg.find("=") catch { std.NotFound { .. } => 0u64 }
+        let v = arg[pos + 1u64..arg.len()].clone()
+        return (v, i)
+    }
+    if i + 1u64 < args.len() {
+        return (args[i + 1u64].clone(), i + 1u64)
+    }
+    ("", i)
+}
+
+fn run_main() -> u8 needs { std.os.Libc, std.os.ExitCleanup, terminal.HostSys, std.mem.Arena, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let args = std.os.args()
+    let setup: Option<str> = Option.None {}
+    let setup_stdout: Option<str> = Option.None {}
+    let setup_clear = false
+    let completions: Option<str> = Option.None {}
+    let full_clone = false
+    let worktree: Option<str> = Option.None {}
+    let _inline_picker = false
+    let _inline_height: u16 = 18u16
+    let cli_show_disk: Option<bool> = Option.None {}
+    let cli_show_preview: Option<bool> = Option.None {}
+    let cli_show_legend: Option<bool> = Option.None {}
+    let cli_show_right: Option<bool> = Option.None {}
+    let positionals: Vec<str> = std.Vec.new()
+    let stop_flags = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        if stop_flags {
+            positionals.push(arg)
+            i = i + 1u64
+            continue
+        }
+        if arg == "--" {
+            stop_flags = true
+        } else if arg == "-h" || arg == "--help" {
+            out(help_text())
+            return 0u8
+        } else if arg == "-V" || arg == "--version" {
+            out("try-rs ${VERSION}\n")
+            return 0u8
+        } else if arg == "--setup-clear" {
+            setup_clear = true
+        } else if arg == "--setup" || arg.starts_with("--setup=") {
+            let (v, ni) = value_of(arg, args, i)
+            if v.len() == 0u64 {
+                err("error: --setup requires a shell value\n")
+                return 2u8
+            }
+            setup = Option.Some { value: v }
+            i = ni
+        } else if arg == "--setup-stdout" || arg.starts_with("--setup-stdout=") {
+            let (v, ni) = value_of(arg, args, i)
+            if v.len() == 0u64 {
+                err("error: --setup-stdout requires a shell value\n")
+                return 2u8
+            }
+            setup_stdout = Option.Some { value: v }
+            i = ni
+        } else if arg == "--completions" || arg.starts_with("--completions=") {
+            let (v, ni) = value_of(arg, args, i)
+            if v.len() == 0u64 {
+                err("error: --completions requires a shell value\n")
+                return 2u8
+            }
+            completions = Option.Some { value: v }
+            i = ni
+        } else if arg == "-f" || arg == "--full-clone" {
+            full_clone = true
+        } else if arg == "-w" || arg == "--worktree" || arg.starts_with("--worktree=") {
+            let (v, ni) = value_of(arg, args, i)
+            if v.len() == 0u64 {
+                err("error: --worktree requires a name\n")
+                return 2u8
+            }
+            worktree = Option.Some { value: v }
+            i = ni
+        } else if arg == "--inline-picker" {
+            _inline_picker = true
+        } else if arg == "--inline-height" || arg.starts_with("--inline-height=") {
+            let (v, ni) = value_of(arg, args, i)
+            let h: u16 = try {
+                let parsed: u64 = std.num.parse_u64(v)?
+                parsed.to_u16()
+            } catch {
+                std.Overflow { .. } => 18u16,
+                std.Malformed { .. } => 18u16,
+            }
+            _inline_height = h
+            i = ni
+        } else if arg == "--show-disk" { cli_show_disk = Option.Some { value: true } }
+        else if arg == "--hide-disk" { cli_show_disk = Option.Some { value: false } }
+        else if arg == "--show-preview" { cli_show_preview = Option.Some { value: true } }
+        else if arg == "--hide-preview" { cli_show_preview = Option.Some { value: false } }
+        else if arg == "--show-legend" { cli_show_legend = Option.Some { value: true } }
+        else if arg == "--hide-legend" { cli_show_legend = Option.Some { value: false } }
+        else if arg == "--show-right-panel" { cli_show_right = Option.Some { value: true } }
+        else if arg == "--hide-right-panel" { cli_show_right = Option.Some { value: false } }
+        else if arg.starts_with("-") && arg.len() > 1u64 {
+            err("error: unexpected argument '${arg}'\n")
+            return 2u8
+        } else {
+            positionals.push(arg)
+        }
+        i = i + 1u64
+    }
+    if setup_stdout is Option.Some { value } {
+        try_rs.shell.setup_stdout(value)
+        return 0u8
+    }
+    if completions is Option.Some { value } {
+        try_rs.shell.generate_completions(value)
+        return 0u8
+    }
+    if setup is Option.Some { value } {
+        try_rs.shell.setup_shell(value)
+        return 0u8
+    }
+    if setup_clear {
+        try_rs.shell.clear_shell_setup()
+        return 0u8
+    }
+    let cfg = try_rs.config.load_configuration()
+    if cfg.tries_dirs.len() == 0u64 {
+        err("error: no tries directories configured\n")
+        return 1u8
+    }
+    let active_tab: u64 = if cfg.active_tab < cfg.tries_dirs.len() { cfg.active_tab } else { 0u64 }
+    let tries_dir = cfg.tries_dirs[active_tab].clone()
+    if !try_rs.utils.path_exists(tries_dir.clone()) { try_rs.utils.make_dir_all(tries_dir.clone()) }
+    if worktree is Option.Some { value } {
+        return handle_worktree(value, tries_dir, cfg)
+    }
+    let sep = try_rs.utils.normalize_name_separator(match cfg.name_separator {
+        Option.Some { value } => value,
+        Option.None {} => try_rs.utils.DEFAULT_NAME_SEPARATOR.clone(),
+    })
+    let name_or_url: Option<str> = Option.None {}
+    let destination: Option<str> = Option.None {}
+    let extra_words: Vec<str> = std.Vec.new()
+    if positionals.len() > 0u64 {
+        let first = positionals[0].clone()
+        if try_rs.utils.is_git_url(first.clone()) {
+            name_or_url = Option.Some { value: first }
+            if positionals.len() >= 2u64 { destination = Option.Some { value: positionals[1].clone() } }
+            for j in 2..positionals.len() { extra_words.push(positionals[j].clone()) }
+            if extra_words.len() > 0u64 {
+                err("Error: unexpected arguments after the destination\n")
+                return 1u8
+            }
+        } else {
+            let joined: str = ""
+            for j in 0..positionals.len() {
+                if j > 0u64 { joined.push(" ") }
+                joined.push(positionals[j].clone())
+            }
+            name_or_url = Option.Some { value: try_rs.utils.apply_name_separator(joined, sep.clone()) }
+        }
+    }
+    let selection_kind: u64 = 0u64
+    let selection_name: str = ""
+    let open_editor = false
+    let selected_dir = tries_dir.clone()
+    match name_or_url {
+        Option.Some { value } => {
+            let folder_for_match: str = if try_rs.utils.is_git_url(value.clone()) {
+                match try_rs.utils.parse_github_pull_request_url(value.clone()) {
+                    Option.Some { value: pr } => {
+                        let (u, _n) = pr
+                        match destination { Option.Some { value: d } => d, Option.None {} => try_rs.utils.extract_repo_name(u) }
+                    }
+                    Option.None {} => match destination { Option.Some { value: d } => d, Option.None {} => try_rs.utils.extract_repo_name(value.clone()) },
+                }
+            } else { value.clone() }
+            let matches: Vec<(str, str)> = std.Vec.new()
+            for t in 0..cfg.tries_dirs.len() {
+                let m = matching_folders(folder_for_match, cfg.tries_dirs[t], cfg.date_prefix_format)
+                for j in 0..m.len() {
+                    let item = m[j].clone()
+                    matches.push(item)
+                }
+            }
+            if matches.len() == 0u64 {
+                selection_kind = 2u64
+                selection_name = value.clone()
+            } else if matches.len() == 1u64 {
+                let item = matches[0].clone()
+                let (d, f) = item
+                selected_dir = d
+                selection_kind = 1u64
+                selection_name = f
+            }
+        }
+        Option.None {} => {}
+    }
+    if selection_kind == 0u64 {
+        let app_cfg = cfg.clone()
+        app_cfg.active_tab = active_tab
+        app_cfg.show_disk = match cli_show_disk { Option.Some { value } => Option.Some { value }, Option.None {} => cfg.show_disk }
+        app_cfg.show_preview = match cli_show_preview { Option.Some { value } => Option.Some { value }, Option.None {} => cfg.show_preview }
+        app_cfg.show_legend = match cli_show_legend { Option.Some { value } => Option.Some { value }, Option.None {} => cfg.show_legend }
+        app_cfg.show_right_panel = match cli_show_right { Option.Some { value } => Option.Some { value }, Option.None {} => cfg.show_right_panel }
+        let res = try_rs.tui.run_app(app_cfg)
+        selection_kind = res.kind
+        selection_name = res.name.clone()
+        open_editor = res.open_editor
+        if res.tab < cfg.tries_dirs.len() { selected_dir = cfg.tries_dirs[res.tab].clone() }
+    }
+    if selection_kind == 1u64 {
+        let target = try_rs.utils.join_path(selected_dir, selection_name)
+        print_cd_or_editor(target, open_editor, cfg.editor_cmd)
+        0u8
+    } else if selection_kind == 2u64 {
+        if try_rs.utils.is_git_url(selection_name.clone()) {
+            if clone_repo(selection_name, destination, full_clone, selected_dir, cfg, open_editor) { 0u8 } else { 1u8 }
+        } else {
+            create_new_folder(selection_name, selected_dir, cfg, open_editor)
+            0u8
+        }
+    } else {
+        0u8
+    }
+}
+
+pub fn main() {
+    provide { std.sys.Host, std.os.Libc, terminal.HostSys, std.os.ExitCleanup, std.mem.Arena } {
+        let _ = run_main()
+    }
+}
