@@ -1,0 +1,590 @@
+namespace try_rs.themes
+
+pub struct Theme {
+    pub name: str,
+    pub background: Option<tui.Color>,
+    pub title_try: tui.Color,
+    pub title_rs: tui.Color,
+    pub search_title: tui.Color,
+    pub search_border: tui.Color,
+    pub folder_title: tui.Color,
+    pub folder_border: tui.Color,
+    pub disk_title: tui.Color,
+    pub disk_border: tui.Color,
+    pub preview_title: tui.Color,
+    pub preview_border: tui.Color,
+    pub legends_title: tui.Color,
+    pub legends_border: tui.Color,
+    pub list_date: tui.Color,
+    pub list_highlight_bg: tui.Color,
+    pub list_highlight_fg: tui.Color,
+    pub list_match_fg: tui.Color,
+    pub list_selected_fg: tui.Color,
+    pub helpers_colors: tui.Color,
+    pub status_message: tui.Color,
+    pub popup_bg: tui.Color,
+    pub popup_text: tui.Color,
+    pub icon_rust: tui.Color,
+    pub icon_maven: tui.Color,
+    pub icon_flutter: tui.Color,
+    pub icon_go: tui.Color,
+    pub icon_python: tui.Color,
+    pub icon_mise: tui.Color,
+    pub icon_worktree: tui.Color,
+    pub icon_worktree_lock: tui.Color,
+    pub icon_gitmodules: tui.Color,
+    pub icon_git: tui.Color,
+    pub icon_folder: tui.Color,
+    pub icon_file: tui.Color,
+}
+
+fn rgb(h: u32) -> tui.Color {
+    tui.Color.hex(h)
+}
+
+fn palette(name: str, bg: Option<u32>, p: [u32; 12]) -> Theme {
+    let background: Option<tui.Color> = match bg {
+        Option.Some { value } => Option.Some { value: tui.Color.hex(value) },
+        Option.None {} => Option.None {},
+    }
+    Theme {
+        name: name.clone(),
+        background,
+        title_try: rgb(p[0]),
+        title_rs: rgb(p[1]),
+        search_title: rgb(p[2]),
+        search_border: rgb(p[7]),
+        folder_title: rgb(p[4]),
+        folder_border: rgb(p[7]),
+        disk_title: rgb(p[5]),
+        disk_border: rgb(p[7]),
+        preview_title: rgb(p[0]),
+        preview_border: rgb(p[7]),
+        legends_title: rgb(p[6]),
+        legends_border: rgb(p[7]),
+        list_date: rgb(p[8]),
+        list_highlight_bg: rgb(p[9]),
+        list_highlight_fg: rgb(p[10]),
+        list_match_fg: rgb(p[2]),
+        list_selected_fg: rgb(p[10]),
+        helpers_colors: rgb(p[7]),
+        status_message: rgb(p[5]),
+        popup_bg: rgb(p[11]),
+        popup_text: rgb(p[1]),
+        icon_rust: rgb(p[2]),
+        icon_maven: rgb(p[1]),
+        icon_flutter: rgb(p[0]),
+        icon_go: rgb(p[3]),
+        icon_python: rgb(p[5]),
+        icon_mise: rgb(p[2]),
+        icon_worktree: rgb(p[4]),
+        icon_worktree_lock: rgb(p[8]),
+        icon_gitmodules: rgb(p[6]),
+        icon_git: rgb(p[1]),
+        icon_folder: rgb(p[5]),
+        icon_file: rgb(p[8]),
+    }
+}
+
+pub fn default_theme() -> Theme {
+    let t = palette("Default", Option.None {}, [0x89b4fa, 0xf38ba8, 0xfab387, 0x00add8, 0xa6e3a1, 0xf9e2af, 0xcba6f7, 0x9399b2, 0xa6adc8, 0x585b70, 0xcdd6f4, 0x1e1e2e])
+    t.icon_rust = rgb(0xe66432)
+    t.icon_maven = rgb(0xff9632)
+    t.icon_flutter = rgb(0x027bde)
+    t.icon_go = rgb(0x00add8)
+    t.icon_python = tui.Color.ansi(3u8)
+    t.icon_mise = rgb(0xfab387)
+    t.icon_worktree = rgb(0x64b464)
+    t.icon_worktree_lock = tui.Color.ansi(7u8)
+    t.icon_gitmodules = rgb(0xb482c8)
+    t.icon_git = rgb(0xf05032)
+    t.icon_folder = rgb(0xf9e2af)
+    t.icon_file = rgb(0xa6adc8)
+    t
+}
+
+pub fn catppuccin_mocha() -> Theme {
+    palette("Catppuccin Mocha", Option.Some { value: 0x1e1e2e }, [0x89b4fa, 0xf38ba8, 0xfab387, 0x94e2d5, 0xa6e3a1, 0xf9e2af, 0xcba6f7, 0x9399b2, 0xa6adc8, 0x585b70, 0xcdd6f4, 0x1e1e2e])
+}
+
+pub fn catppuccin_macchiato() -> Theme {
+    let t = palette("Catppuccin Macchiato", Option.Some { value: 0x24273a }, [0x8aadf4, 0xed8796, 0xf5a97f, 0x8bd5ca, 0xa6da95, 0xeed49f, 0xc6a0f6, 0x939ab7, 0xa5adcb, 0x5b6078, 0xcad3f5, 0x24273a])
+    t.title_rs = rgb(0xee99a0)
+    t
+}
+
+pub fn dracula() -> Theme {
+    let t = palette("Dracula", Option.Some { value: 0x282a36 }, [0xbd93f9, 0xff79c6, 0xffb86c, 0x8be9fd, 0x50fa7b, 0xf1fa8c, 0xbd93f9, 0x6272a4, 0x8be9fd, 0x44475a, 0xf8f8f2, 0x282a36])
+    t.preview_title = rgb(0x8be9fd)
+    t.list_date = rgb(0x8be9fd)
+    t.popup_text = rgb(0xff5555)
+    t.icon_flutter = rgb(0x8be9fd)
+    t.icon_go = rgb(0x8be9fd)
+    t.icon_file = rgb(0x8be9fd)
+    t.icon_maven = rgb(0xff5555)
+    t.icon_worktree_lock = rgb(0xf8f8f2)
+    t
+}
+
+pub fn jetbrains_darcula() -> Theme {
+    let t = palette("JetBrains Darcula", Option.Some { value: 0x2b2b2b }, [0x4e7cee, 0xcc7832, 0xcc7832, 0x00add8, 0xffc66d, 0xffc66d, 0x9876aa, 0x808080, 0x808080, 0x214283, 0xbbbbbb, 0x3c3f41])
+    t.search_title = rgb(0x6a8759)
+    t.list_match_fg = rgb(0x6a8759)
+    t.disk_title = rgb(0xcc7832)
+    t.icon_maven = rgb(0xffc66d)
+    t.icon_worktree = rgb(0x6a8759)
+    t.icon_worktree_lock = rgb(0xbbbbbb)
+    t
+}
+
+pub fn gruvbox_dark() -> Theme {
+    let t = palette("Gruvbox Dark", Option.Some { value: 0x282828 }, [0xfb4934, 0xfb4934, 0xfe8019, 0x83a598, 0xb8bb26, 0xfabd2f, 0xd3869b, 0xa89984, 0x928374, 0x504945, 0xebdbb2, 0x282828])
+    t.title_rs = rgb(0xfabd2f)
+    t.search_title = rgb(0xb8bb26)
+    t.list_match_fg = rgb(0xb8bb26)
+    t.folder_title = rgb(0xfabd2f)
+    t.disk_title = rgb(0xfe8019)
+    t.preview_title = rgb(0x83a598)
+    t.status_message = rgb(0xd79921)
+    t.icon_flutter = rgb(0x83a598)
+    t.icon_worktree_lock = rgb(0xa89984)
+    t
+}
+
+pub fn nord() -> Theme {
+    let t = palette("Nord", Option.Some { value: 0x2e3440 }, [0x88c0d0, 0xbf616a, 0xd08770, 0x88c0d0, 0xa3be8c, 0xebcb8b, 0xb48ead, 0x4c566a, 0xd8dee9, 0x434c5e, 0xeceff4, 0x2e3440])
+    t.search_title = rgb(0xa3be8c)
+    t.list_match_fg = rgb(0xa3be8c)
+    t.folder_title = rgb(0xebcb8b)
+    t.disk_title = rgb(0xd08770)
+    t.icon_worktree = rgb(0xa3be8c)
+    t
+}
+
+pub fn tokyo_night() -> Theme {
+    let t = palette("Tokyo Night", Option.Some { value: 0x1a1b26 }, [0x7aa2f7, 0xf7768e, 0xff9e64, 0x7dcfff, 0xe0af68, 0xe0af68, 0xbb9af7, 0x565f89, 0xa9b1d6, 0x414868, 0xc0caf5, 0x1a1b26])
+    t.search_title = rgb(0x9ece6a)
+    t.list_match_fg = rgb(0x9ece6a)
+    t.disk_title = rgb(0xff9e64)
+    t.preview_title = rgb(0x7dcfff)
+    t.icon_flutter = rgb(0x7dcfff)
+    t.icon_go = rgb(0x7dcfff)
+    t.icon_worktree = rgb(0x9ece6a)
+    t
+}
+
+pub fn one_dark_pro() -> Theme {
+    let t = palette("One Dark Pro", Option.Some { value: 0x282c34 }, [0x61afef, 0xe06c75, 0xd19a66, 0x56b6c2, 0x98c379, 0xe5c07b, 0xc678dd, 0x5c6370, 0xabb2bf, 0x3e4451, 0xdcdfe4, 0x282c34])
+    t.preview_title = rgb(0x56b6c2)
+    t.icon_flutter = rgb(0x56b6c2)
+    t.icon_go = rgb(0x56b6c2)
+    t
+}
+
+pub fn everforest() -> Theme {
+    palette("Everforest", Option.Some { value: 0x2d3330 }, [0x7fbbb3, 0xe67e80, 0xe69875, 0x7fbbb3, 0xa7c080, 0xdbbc7f, 0xd699b6, 0x7f8478, 0xd3c6aa, 0x50584d, 0xd3c6aa, 0x2d3330])
+}
+
+pub fn synthwave_84() -> Theme {
+    let t = palette("SynthWave '84", Option.Some { value: 0x261d35 }, [0x36f4f4, 0xff7eb9, 0xff8c42, 0x36f4f4, 0x72f1b1, 0xffcb6b, 0xfe4eae, 0x815ba4, 0xbbbac9, 0x392b4b, 0xffffff, 0x261d35])
+    t.search_title = rgb(0xffcb6b)
+    t.list_match_fg = rgb(0xffcb6b)
+    t.legends_title = rgb(0xfe4eae)
+    t.popup_text = rgb(0xfe4eae)
+    t.icon_rust = rgb(0xff8c42)
+    t.icon_gitmodules = rgb(0xfe4eae)
+    t
+}
+
+pub fn oled_true_black() -> Theme {
+    let t = palette("OLED True Black", Option.Some { value: 0x000000 }, [0x00c8ff, 0xff5064, 0xffb400, 0x00c8ff, 0x00e682, 0xffdc00, 0xc864ff, 0x3c3c3c, 0xb4b4b4, 0x1e1e1e, 0xffffff, 0x000000])
+    t.helpers_colors = rgb(0x646464)
+    t.icon_rust = rgb(0xff7832)
+    t.icon_mise = rgb(0xffb400)
+    t
+}
+
+pub fn silver_gray() -> Theme {
+    let t = palette("Silver Gray", Option.Some { value: 0x2f2f2f }, [0x6495ed, 0xcd5c5c, 0xdaa520, 0xb0c4de, 0x90ee90, 0xf0e68c, 0xba55d3, 0x808080, 0xc0c0c0, 0x464646, 0xf5f5f5, 0x2f2f2f])
+    t.preview_title = rgb(0xb0c4de)
+    t.icon_rust = rgb(0xd2691e)
+    t.icon_go = rgb(0xb0c4de)
+    t
+}
+
+pub fn black_and_white() -> Theme {
+    let t = palette("Black & White", Option.Some { value: 0x000000 }, [0xffffff, 0xffffff, 0xffffff, 0xffffff, 0xffffff, 0xffffff, 0xffffff, 0x808080, 0x808080, 0xffffff, 0xffffff, 0x000000])
+    t.icon_mise = rgb(0x808080)
+    t.icon_gitmodules = rgb(0x808080)
+    t.popup_text = rgb(0xffffff)
+    t.list_highlight_bg = rgb(0xffffff)
+    t.list_highlight_fg = rgb(0x808080)
+    t.list_selected_fg = rgb(0x000000)
+    t
+}
+
+pub fn matrix() -> Theme {
+    let t = palette("Matrix", Option.Some { value: 0x000a00 }, [0x00ff41, 0x00c832, 0x00ff41, 0x00b42d, 0x00ff41, 0x00ff41, 0x00c832, 0x00641e, 0x009628, 0x005019, 0x00ff41, 0x000a00])
+    t.helpers_colors = rgb(0x009628)
+    t.popup_text = rgb(0x00ff41)
+    t.icon_maven = rgb(0x00dc37)
+    t.icon_flutter = rgb(0x00c832)
+    t.icon_go = rgb(0x00b42d)
+    t.icon_mise = rgb(0x009628)
+    t.icon_worktree = rgb(0x00c832)
+    t.icon_worktree_lock = rgb(0x007823)
+    t.icon_gitmodules = rgb(0x00b42d)
+    t.icon_folder = rgb(0x00dc37)
+    t
+}
+
+pub fn tron() -> Theme {
+    let t = palette("Tron", Option.Some { value: 0x000a0f }, [0x00ffff, 0xff9600, 0xff9600, 0x00dce6, 0x00ffff, 0xff9600, 0x00c8dc, 0x0096b4, 0x00b4c8, 0x005064, 0x00ffff, 0x000a0f])
+    t.search_title = rgb(0x00ffff)
+    t.list_match_fg = rgb(0x00ffff)
+    t.folder_title = rgb(0x00ffff)
+    t.legends_title = rgb(0x00c8dc)
+    t.popup_text = rgb(0x00ffff)
+    t.icon_maven = rgb(0xff6400)
+    t.icon_go = rgb(0x00dce6)
+    t.icon_python = rgb(0xffc800)
+    t.icon_worktree = rgb(0x00ffff)
+    t.icon_worktree_lock = rgb(0x0096b4)
+    t.icon_gitmodules = rgb(0x00c8dc)
+    t.icon_folder = rgb(0x00ffff)
+    t
+}
+
+pub fn monokai_pro() -> Theme {
+    let t = palette("Monokai Pro", Option.Some { value: 0x272822 }, [0xfafafa, 0xfafafa, 0xe66432, 0x00add8, 0xa6e22d, 0xfd9727, 0xbd93fa, 0x4a4944, 0xa6adc8, 0x3c3a32, 0xfafafa, 0x32322a])
+    t.search_title = rgb(0xfcc407)
+    t.list_match_fg = rgb(0xfcc407)
+    t.preview_title = rgb(0x66d9f0)
+    t.popup_text = rgb(0xf92672)
+    t.icon_maven = rgb(0xff9632)
+    t.icon_flutter = rgb(0x027bde)
+    t.icon_python = rgb(0xffdc50)
+    t.icon_mise = rgb(0xfcc407)
+    t.icon_git = rgb(0xf92672)
+    t.icon_folder = rgb(0xa6e22d)
+    t.helpers_colors = rgb(0x75716a)
+    t
+}
+
+pub fn solarized_dark() -> Theme {
+    let t = palette("Solarized Dark", Option.Some { value: 0x002b36 }, [0x268bd2, 0xd33682, 0xcb4b16, 0x2ca0a0, 0x859900, 0xb58900, 0x6c71c4, 0x586e75, 0x657b83, 0x073642, 0xeee8d5, 0x002b36])
+    t.search_title = rgb(0x859900)
+    t.list_match_fg = rgb(0x859900)
+    t.folder_title = rgb(0xb58900)
+    t.disk_title = rgb(0xcb4b16)
+    t.preview_title = rgb(0x268bd2)
+    t.legends_title = rgb(0x6c71c4)
+    t.status_message = rgb(0xcb4b16)
+    t.icon_rust = rgb(0xcb4b16)
+    t.icon_maven = rgb(0xd33682)
+    t.icon_flutter = rgb(0x268bd2)
+    t.icon_go = rgb(0x2ca0a0)
+    t.icon_python = rgb(0xb58900)
+    t.icon_mise = rgb(0x859900)
+    t.icon_worktree = rgb(0x859900)
+    t.icon_worktree_lock = rgb(0x657b83)
+    t.icon_gitmodules = rgb(0x6c71c4)
+    t.icon_git = rgb(0xd33682)
+    t.icon_folder = rgb(0xb58900)
+    t.icon_file = rgb(0x657b83)
+    t
+}
+
+pub fn night_owl() -> Theme {
+    let t = palette("Night Owl", Option.Some { value: 0x0a0e1e }, [0x61afef, 0xff756b, 0xd19a66, 0x88c0d0, 0xbbcd88, 0xe5c07b, 0xc678dd, 0x556882, 0x8291a2, 0x283250, 0xc5d6e0, 0x0a0e1e])
+    t.search_title = rgb(0xbbcd88)
+    t.list_match_fg = rgb(0xbbcd88)
+    t.folder_title = rgb(0xe5c07b)
+    t.disk_title = rgb(0xd19a66)
+    t.preview_title = rgb(0x88c0d0)
+    t.legends_title = rgb(0xc678dd)
+    t.popup_text = rgb(0xff756b)
+    t.icon_rust = rgb(0xff756b)
+    t.icon_maven = rgb(0xff756b)
+    t.icon_flutter = rgb(0x88c0d0)
+    t.icon_go = rgb(0x88c0d0)
+    t.icon_python = rgb(0xe5c07b)
+    t.icon_mise = rgb(0xbbcd88)
+    t.icon_worktree = rgb(0xbbcd88)
+    t.icon_worktree_lock = rgb(0x8291a2)
+    t.icon_gitmodules = rgb(0xc678dd)
+    t.icon_git = rgb(0xff756b)
+    t.icon_folder = rgb(0xe5c07b)
+    t.icon_file = rgb(0x8291a2)
+    t
+}
+
+pub fn gruvbox_material() -> Theme {
+    let t = palette("Gruvbox Material", Option.Some { value: 0x2d2824 }, [0xfb4934, 0xfbbf24, 0xfe8019, 0x83a598, 0xa6e3a1, 0xfbbf24, 0xd3869b, 0xa89984, 0x928374, 0x3c3630, 0xebdbb2, 0x2d2824])
+    t.title_rs = rgb(0xfbbf24)
+    t.search_title = rgb(0xa6e3a1)
+    t.list_match_fg = rgb(0xa6e3a1)
+    t.folder_title = rgb(0xfbbf24)
+    t.disk_title = rgb(0xfe8019)
+    t.preview_title = rgb(0x83a598)
+    t.legends_title = rgb(0xd3869b)
+    t.status_message = rgb(0xfe8019)
+    t.popup_text = rgb(0xd3869b)
+    t.icon_rust = rgb(0xfb4934)
+    t.icon_flutter = rgb(0x83a598)
+    t.icon_go = rgb(0x83a598)
+    t.icon_worktree = rgb(0xa6e3a1)
+    t.icon_worktree_lock = rgb(0xa89984)
+    t.icon_gitmodules = rgb(0xd3869b)
+    t.icon_folder = rgb(0xfbbf24)
+    t
+}
+
+pub fn zenburn() -> Theme {
+    let t = palette("Zenburn", Option.Some { value: 0x303030 }, [0x4682b4, 0xd6725b, 0xcc915b, 0x4682b4, 0x689747, 0xcc915b, 0x897b98, 0x646464, 0x888888, 0x3c3c3c, 0xc0c0c0, 0x303030])
+    t.search_title = rgb(0x689747)
+    t.list_match_fg = rgb(0x689747)
+    t.folder_title = rgb(0xcc915b)
+    t.disk_title = rgb(0xd6725b)
+    t.preview_title = rgb(0x4682b4)
+    t.legends_title = rgb(0x897b98)
+    t.status_message = rgb(0xd6725b)
+    t.popup_text = rgb(0xd6725b)
+    t.icon_rust = rgb(0xd6725b)
+    t.icon_maven = rgb(0xd6725b)
+    t.icon_flutter = rgb(0x4682b4)
+    t.icon_go = rgb(0x4682b4)
+    t.icon_python = rgb(0xcc915b)
+    t.icon_mise = rgb(0x689747)
+    t.icon_worktree = rgb(0x689747)
+    t.icon_worktree_lock = rgb(0x888888)
+    t.icon_gitmodules = rgb(0x897b98)
+    t.icon_git = rgb(0xd6725b)
+    t.icon_folder = rgb(0xcc915b)
+    t.icon_file = rgb(0x888888)
+    t
+}
+
+pub fn solarized_light() -> Theme {
+    let t = palette("Solarized Light", Option.Some { value: 0xfdf6e3 }, [0x268bd2, 0xd33682, 0xcb4b16, 0x2ca0a0, 0x859900, 0xb58900, 0x6c71c4, 0x939393, 0x657b83, 0xeee8d5, 0x073642, 0xfdf6e3])
+    t.search_title = rgb(0x859900)
+    t.list_match_fg = rgb(0x859900)
+    t.folder_title = rgb(0xb58900)
+    t.disk_title = rgb(0xcb4b16)
+    t.preview_title = rgb(0x268bd2)
+    t.legends_title = rgb(0x6c71c4)
+    t.status_message = rgb(0xcb4b16)
+    t.icon_rust = rgb(0xcb4b16)
+    t.icon_maven = rgb(0xd33682)
+    t.icon_flutter = rgb(0x268bd2)
+    t.icon_go = rgb(0x2ca0a0)
+    t.icon_python = rgb(0xb58900)
+    t.icon_mise = rgb(0x859900)
+    t.icon_worktree = rgb(0x859900)
+    t.icon_worktree_lock = rgb(0x657b83)
+    t.icon_gitmodules = rgb(0x6c71c4)
+    t.icon_git = rgb(0xd33682)
+    t.icon_folder = rgb(0xb58900)
+    t.icon_file = rgb(0x657b83)
+    t
+}
+
+pub fn monokai_pro_light() -> Theme {
+    let t = palette("Monokai Pro Light", Option.Some { value: 0xfafaf0 }, [0x323228, 0x323228, 0xc85028, 0x008cb4, 0x64961e, 0xc86414, 0x825ab4, 0xb4afa5, 0x64645a, 0xe6e1d2, 0x323228, 0xf5f5eb])
+    t.search_title = rgb(0xb4780a)
+    t.list_match_fg = rgb(0xb4780a)
+    t.preview_title = rgb(0x1478b4)
+    t.popup_text = rgb(0xb41450)
+    t.icon_maven = rgb(0xc87828)
+    t.icon_flutter = rgb(0x0264b4)
+    t.icon_python = rgb(0xb4a03c)
+    t.icon_mise = rgb(0xb4780a)
+    t.icon_git = rgb(0xb41450)
+    t.icon_folder = rgb(0x64961e)
+    t.helpers_colors = rgb(0x8c8c82)
+    t
+}
+
+pub fn light_owl() -> Theme {
+    let t = palette("Light Owl", Option.Some { value: 0xfafaf5 }, [0x3c82c8, 0xc83c32, 0xb46e46, 0x4696b4, 0x788c3c, 0xaa9650, 0x8c50aa, 0xa0aab4, 0x646e78, 0xdce1eb, 0x28323c, 0xfafaf5])
+    t.search_title = rgb(0x788c3c)
+    t.list_match_fg = rgb(0x788c3c)
+    t.folder_title = rgb(0xaa9650)
+    t.disk_title = rgb(0xb46e46)
+    t.preview_title = rgb(0x4696b4)
+    t.legends_title = rgb(0x8c50aa)
+    t.popup_text = rgb(0xc83c32)
+    t.icon_rust = rgb(0xc83c32)
+    t.icon_maven = rgb(0xc83c32)
+    t.icon_flutter = rgb(0x4696b4)
+    t.icon_go = rgb(0x4696b4)
+    t.icon_python = rgb(0xaa9650)
+    t.icon_mise = rgb(0x788c3c)
+    t.icon_worktree = rgb(0x788c3c)
+    t.icon_worktree_lock = rgb(0x646e78)
+    t.icon_gitmodules = rgb(0x8c50aa)
+    t.icon_git = rgb(0xc83c32)
+    t.icon_folder = rgb(0xaa9650)
+    t.icon_file = rgb(0x646e78)
+    t
+}
+
+pub fn cyberpunk() -> Theme {
+    let t = palette("Cyberpunk", Option.Some { value: 0x0f0f19 }, [0x00ffff, 0xff0080, 0xffff00, 0x00ffff, 0x00ff80, 0xffff00, 0xbf00ff, 0x46465a, 0x9696aa, 0x28283c, 0xf0f0f5, 0x0f0f19])
+    t.title_try = rgb(0x00ffff)
+    t.title_rs = rgb(0xff0080)
+    t.search_title = rgb(0xffff00)
+    t.list_match_fg = rgb(0xffff00)
+    t.folder_title = rgb(0xbf00ff)
+    t.disk_title = rgb(0xff0080)
+    t.preview_title = rgb(0x00ffff)
+    t.legends_title = rgb(0xbf00ff)
+    t.status_message = rgb(0xff0080)
+    t.popup_text = rgb(0xff0080)
+    t.icon_rust = rgb(0xff0080)
+    t.icon_maven = rgb(0x00ffff)
+    t.icon_flutter = rgb(0x00ffff)
+    t.icon_go = rgb(0x00ffff)
+    t.icon_python = rgb(0xffff00)
+    t.icon_mise = rgb(0xffff00)
+    t.icon_worktree = rgb(0xbf00ff)
+    t.icon_worktree_lock = rgb(0x808080)
+    t.icon_gitmodules = rgb(0xbf00ff)
+    t.icon_git = rgb(0xff0080)
+    t.icon_folder = rgb(0xbf00ff)
+    t.icon_file = rgb(0xb4b4b4)
+    t
+}
+
+pub fn paper() -> Theme {
+    let t = palette("Paper", Option.Some { value: 0xfaf8f5 }, [0x325096, 0x000000, 0x966432, 0x326478, 0x326432, 0x966432, 0x643264, 0xb4b4b4, 0x505050, 0xebe6dc, 0x1e1e1e, 0xfaf8f5])
+    t.title_try = rgb(0x000000)
+    t.title_rs = rgb(0x000000)
+    t.search_title = rgb(0x4664a0)
+    t.list_match_fg = rgb(0x4664a0)
+    t.folder_title = rgb(0x326432)
+    t.disk_title = rgb(0x966432)
+    t.preview_title = rgb(0x505050)
+    t.legends_title = rgb(0x643264)
+    t.popup_text = rgb(0x000000)
+    t.icon_rust = rgb(0x963232)
+    t.icon_maven = rgb(0x643232)
+    t.icon_flutter = rgb(0x325096)
+    t.icon_go = rgb(0x326478)
+    t.icon_python = rgb(0x325078)
+    t.icon_mise = rgb(0x4664a0)
+    t.icon_worktree = rgb(0x326432)
+    t.icon_worktree_lock = rgb(0x787878)
+    t.icon_gitmodules = rgb(0x643264)
+    t.icon_git = rgb(0x000000)
+    t.icon_folder = rgb(0x326432)
+    t.icon_file = rgb(0x505050)
+    t
+}
+
+pub fn hacker() -> Theme {
+    let t = palette("Hacker", Option.Some { value: 0x000a00 }, [0x00ff41, 0x00ff41, 0x00ff41, 0x00ff41, 0x00ff41, 0x00ff41, 0x00ff41, 0x005014, 0x009628, 0x00280a, 0x00ff41, 0x000a00])
+    t.icon_worktree_lock = rgb(0x009628)
+    t
+}
+
+pub fn ubuntu() -> Theme {
+    let t = palette("Ubuntu", Option.Some { value: 0x302a2a }, [0x545454, 0x882423, 0xa65221, 0x545454, 0xa65221, 0xa54f1e, 0x882423, 0x757575, 0x757575, 0x443737, 0xfafafa, 0x302a2a])
+    t.search_title = rgb(0xa65221)
+    t.list_match_fg = rgb(0xa65221)
+    t.folder_title = rgb(0xa54f1e)
+    t.disk_title = rgb(0xce5c1e)
+    t.preview_title = rgb(0x545454)
+    t.legends_title = rgb(0x882423)
+    t.status_message = rgb(0xce5c1e)
+    t.popup_text = rgb(0x882423)
+    t.icon_rust = rgb(0xce5c1e)
+    t.icon_maven = rgb(0xa54f1e)
+    t.icon_flutter = rgb(0x545454)
+    t.icon_go = rgb(0x545454)
+    t.icon_python = rgb(0xa54f1e)
+    t.icon_mise = rgb(0xa65221)
+    t.icon_worktree = rgb(0xa65221)
+    t.icon_worktree_lock = rgb(0x757575)
+    t.icon_gitmodules = rgb(0x882423)
+    t.icon_git = rgb(0x882423)
+    t.icon_folder = rgb(0xa54f1e)
+    t.icon_file = rgb(0x757575)
+    t
+}
+
+pub fn man_page() -> Theme {
+    let t = palette("Man Page", Option.Some { value: 0xfafafa }, [0x00008b, 0x000000, 0xb22222, 0x008b8b, 0x228b22, 0x000000, 0x800080, 0x969696, 0x646464, 0xe6e6e6, 0x000000, 0xfafafa])
+    t.title_try = rgb(0x000000)
+    t.title_rs = rgb(0x000000)
+    t.search_title = rgb(0x228b22)
+    t.list_match_fg = rgb(0x228b22)
+    t.folder_title = rgb(0x000000)
+    t.disk_title = rgb(0xb22222)
+    t.preview_title = rgb(0x00008b)
+    t.legends_title = rgb(0x800080)
+    t.status_message = rgb(0xb22222)
+    t.popup_text = rgb(0x000000)
+    t.icon_rust = rgb(0xb22222)
+    t.icon_maven = rgb(0x000000)
+    t.icon_flutter = rgb(0x00008b)
+    t.icon_go = rgb(0x008b8b)
+    t.icon_python = rgb(0x000000)
+    t.icon_mise = rgb(0x228b22)
+    t.icon_worktree = rgb(0x228b22)
+    t.icon_worktree_lock = rgb(0x646464)
+    t.icon_gitmodules = rgb(0x800080)
+    t.icon_git = rgb(0x000000)
+    t.icon_folder = rgb(0x000000)
+    t.icon_file = rgb(0x646464)
+    t
+}
+
+pub fn all() -> Vec<Theme> {
+    let v: Vec<Theme> = Vec.new()
+    v.push(default_theme())
+    v.push(catppuccin_mocha())
+    v.push(catppuccin_macchiato())
+    v.push(dracula())
+    v.push(jetbrains_darcula())
+    v.push(gruvbox_dark())
+    v.push(nord())
+    v.push(tokyo_night())
+    v.push(one_dark_pro())
+    v.push(everforest())
+    v.push(synthwave_84())
+    v.push(oled_true_black())
+    v.push(silver_gray())
+    v.push(black_and_white())
+    v.push(matrix())
+    v.push(tron())
+    v.push(monokai_pro())
+    v.push(solarized_dark())
+    v.push(night_owl())
+    v.push(gruvbox_material())
+    v.push(zenburn())
+    v.push(solarized_light())
+    v.push(monokai_pro_light())
+    v.push(light_owl())
+    v.push(cyberpunk())
+    v.push(paper())
+    v.push(hacker())
+    v.push(ubuntu())
+    v.push(man_page())
+    v
+}
+
+pub fn find(name: str) -> Theme {
+    let items = all()
+    for i in 0..items.len() {
+        if items[i].name == name { return items[i].clone() }
+    }
+    default_theme()
+}
+
+pub fn index_of(items: Vec<Theme>, name: str) -> u64 {
+    for i in 0..items.len() {
+        if items[i].name == name { return i }
+    }
+    0u64
+}

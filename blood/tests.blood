@@ -1,0 +1,67 @@
+namespace try_rs.tests
+
+test "extract repo names" {
+    assert try_rs.utils.extract_repo_name("https://github.com/owner/repo.git") == "repo"
+    assert try_rs.utils.extract_repo_name("https://github.com/owner/repo/") == "repo"
+    assert try_rs.utils.extract_repo_name("git@github.com:owner/repo.git") == "repo"
+}
+
+test "parse pull request urls" {
+    match try_rs.utils.parse_github_pull_request_url("https://github.com/owner/repo/pull/42") {
+        Option.Some { value } => {
+            let (url, number) = value
+            assert url == "https://github.com/owner/repo.git"
+            assert number == 42u64
+        }
+        Option.None {} => assert false
+    }
+    match try_rs.utils.parse_github_pull_request_url("https://github.com/owner/repo") {
+        Option.Some { .. } => assert false
+        Option.None {} => {}
+    }
+}
+
+test "name separators" {
+    assert try_rs.utils.normalize_name_separator("_") == "_"
+    assert try_rs.utils.normalize_name_separator("bad") == "-"
+    assert try_rs.utils.apply_name_separator("my cool idea", "_") == "my_cool_idea"
+    assert try_rs.utils.apply_name_separator("my cool idea", " ") == "my cool idea"
+}
+
+test "shell quoting" {
+    assert try_rs.utils.quote_shell_path("plain", "bash") == "'plain'"
+    assert try_rs.utils.quote_shell_path("a'b", "bash") == "'a'\\''b'"
+    assert try_rs.utils.quote_shell_path("a'b", "powershell") == "'a''b'"
+    assert try_rs.utils.quote_shell_path("plain", "nu") == "r##'plain'##"
+}
+
+test "date prefix extraction" {
+    let fmt: Option<str> = Option.Some { value: "%Y-%m-%d" }
+    match try_rs.utils.extract_prefix_date_with_format("2026-12-23_my_idea", fmt) {
+        Option.Some { value } => assert value == "my_idea"
+        Option.None {} => assert false
+    }
+    match try_rs.utils.extract_prefix_date_with_format("my_idea", fmt) {
+        Option.Some { .. } => assert false
+        Option.None {} => {}
+    }
+}
+
+test "config parsing" {
+    let text = "tries_paths = [\"/tmp/a\", \"/tmp/b\"]\ntheme = \"Dracula\"\nname_separator = \"_\"\napply_date_prefix = true\n"
+    match try_rs.config.parse_config(text) {
+        Option.Some { value } => {
+            assert value.name_separator is Option.Some { value: "_" }
+            assert value.apply_date_prefix is Option.Some { value: true }
+            match value.tries_paths {
+                Option.Some { value: paths } => {
+                    assert paths.len() == 2u64
+                    assert paths[0] == "/tmp/a"
+                    assert paths[1] == "/tmp/b"
+                }
+                Option.None {} => assert false
+            }
+        }
+        Option.None {} => assert false
+    }
+}
