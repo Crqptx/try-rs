@@ -473,6 +473,67 @@ pub fn is_git_worktree(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
     false
 }
 
+pub fn free_space_mb(path: str) -> Option<u64> needs { std.sys.Process, std.sys.Env } {
+    if std.os.target_os() == 2u8 {
+        let drive: str = ""
+        if path.len() >= 2u64 && path[1u64..2u64] == ":" {
+            drive.push(path[0u64..1u64].clone())
+            drive.push(":")
+        } else {
+            drive = path.clone()
+        }
+        let c = std.sys.command("cmd.exe")
+        c.args.push("/c")
+        c.args.push("dir")
+        c.args.push("/-c")
+        c.args.push(drive)
+        let out = try { std.sys.Process.run(c)? } catch {
+            std.sys.IoError { .. } => return Option.None {},
+            std.sys.Nonzero { .. } => return Option.None {},
+        }
+        let lines: Vec<str> = std.text.split(out.stdout.clone(), "\n")
+        for i in 0..lines.len() {
+            let parts: Vec<str> = std.text.split_whitespace(lines[i].clone())
+            if parts.len() >= 5u64 {
+                let n = parts.len()
+                if eq_ignore_case(parts[n - 2u64].clone(), "bytes")
+                    && eq_ignore_case(parts[n - 1u64].clone(), "free") {
+                    let num: u64 = try { std.text.parse_u64(parts[n - 3u64].clone())? } catch {
+                        std.Overflow { .. } => 0u64,
+                        std.Malformed { .. } => 0u64,
+                    }
+                    if num > 0u64 {
+                        return Option.Some { value: num / (1024u64 * 1024u64) }
+                    }
+                }
+            }
+        }
+        return Option.None {}
+    }
+    let c = std.sys.command("df")
+    c.args.push("-k")
+    c.args.push(path.clone())
+    let out = try { std.sys.Process.run(c)? } catch {
+        std.sys.IoError { .. } => return Option.None {},
+        std.sys.Nonzero { .. } => return Option.None {},
+    }
+    let lines: Vec<str> = std.text.split(out.stdout.clone(), "\n")
+    let last: str = ""
+    for i in 0..lines.len() {
+        let l: str = lines[i].trim().clone()
+        if l.len() > 0u64 { last = l }
+    }
+    if last.len() == 0u64 { return Option.None {} }
+    let parts: Vec<str> = std.text.split_whitespace(last)
+    if parts.len() < 4u64 { return Option.None {} }
+    let kb: u64 = try { std.text.parse_u64(parts[3].clone())? } catch {
+        std.Overflow { .. } => 0u64,
+        std.Malformed { .. } => 0u64,
+    }
+    if kb == 0u64 { return Option.None {} }
+    Option.Some { value: kb / 1024u64 }
+}
+
 pub fn folder_size_mb(path: str) -> u64 needs { std.os.Libc } {
     let stack: Vec<str> = std.Vec.new()
     stack.push(path.clone())

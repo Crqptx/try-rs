@@ -4,14 +4,21 @@ pub struct Entry {
     pub name: str,
     pub display: str,
     pub modified_ns: u64,
+    pub created_ns: u64,
     pub is_git: bool,
     pub is_rust: bool,
     pub is_node: bool,
     pub is_python: bool,
     pub is_go: bool,
     pub is_maven: bool,
+    pub is_flutter: bool,
+    pub is_mise: bool,
+    pub is_gitmodules: bool,
+    pub is_worktree: bool,
+    pub is_worktree_locked: bool,
     pub is_current: bool,
     pub score: i64,
+    pub match_indices: Vec<u64>,
 }
 
 pub struct TuiResult {
@@ -58,6 +65,8 @@ pub struct App {
     pub pending_theme: try_rs.themes.Theme,
     pub cols: u32,
     pub rows: u32,
+    pub folder_size_mb: u64,
+    pub free_space: Option<u64>,
 }
 
 fn empty_entry() -> Entry {
@@ -65,14 +74,21 @@ fn empty_entry() -> Entry {
         name: "",
         display: "",
         modified_ns: 0u64,
+        created_ns: 0u64,
         is_git: false,
         is_rust: false,
         is_node: false,
         is_python: false,
         is_go: false,
         is_maven: false,
+        is_flutter: false,
+        is_mise: false,
+        is_gitmodules: false,
+        is_worktree: false,
+        is_worktree_locked: false,
         is_current: false,
         score: 0i64,
+        match_indices: std.Vec.new<u64>(),
     }
 }
 
@@ -82,6 +98,7 @@ fn base_name_of(path: str) -> str {
 
 pub fn new_app(cfg: try_rs.config.AppConfig) -> App {
     let all_themes = try_rs.themes.all()
+    let right_visible: bool = cfg.show_right_panel ?? true
     App {
         tries_dirs: cfg.tries_dirs.clone(),
         active_tab: cfg.active_tab,
@@ -113,11 +130,13 @@ pub fn new_app(cfg: try_rs.config.AppConfig) -> App {
         final_kind: 0u64,
         final_name: "",
         wants_editor: false,
-        right_panel_visible: true,
+        right_panel_visible: right_visible,
         move_target: 0u64,
         pending_theme: try_rs.themes.default_theme(),
         cols: 80u32,
         rows: 24u32,
+        folder_size_mb: 0u64,
+        free_space: Option.None {},
     }
 }
 
@@ -152,26 +171,46 @@ fn App.load_entries(mut app: App) needs { std.sys.Fs, std.sys.Process, std.sys.E
         if d.kind is std.sys.FileKind.Dir {
             let name: str = d.name.clone()
             let full: str = try_rs.utils.join_path(app.base_path.clone(), name.clone())
-            let modified: u64 = try {
-                let st = std.os.lstat(full)?;
-                std.sys.stat_meta(st).modified.ns.to_u64()
+            let modified: u64 = 0u64
+            let created: u64 = 0u64
+            try {
+                let st = std.os.lstat(full.clone())?
+                let meta = std.sys.stat_meta(st)
+                modified = meta.modified.ns.to_u64()
+                if meta.changed.ns > 0i64 { created = meta.changed.ns.to_u64() }
             } catch {
-                std.os.Errno { .. } => 0u64
+                std.os.Errno { .. } => {}
             }
+            if created == 0u64 { created = modified }
             let e = empty_entry()
             e.name = name.clone()
             e.modified_ns = modified
+            e.created_ns = created
             e.display = match try_rs.utils.extract_prefix_date_with_format(name.clone(), app.date_prefix_format) {
                 Option.Some { value } => value,
                 Option.None {} => name.clone(),
             }
-            e.is_git = try_rs.utils.path_exists(try_rs.utils.join_path(full, ".git"))
-            e.is_rust = try_rs.utils.path_exists(try_rs.utils.join_path(full.clone(), "Cargo.toml"))
-            e.is_node = try_rs.utils.path_exists(try_rs.utils.join_path(full.clone(), "package.json"))
-            e.is_python = try_rs.utils.path_exists(try_rs.utils.join_path(full.clone(), "pyproject.toml"))
-                || try_rs.utils.path_exists(try_rs.utils.join_path(full.clone(), "requirements.txt"))
-            e.is_go = try_rs.utils.path_exists(try_rs.utils.join_path(full.clone(), "go.mod"))
-            e.is_maven = try_rs.utils.path_exists(try_rs.utils.join_path(full.clone(), "pom.xml"))
+            let children = try { std.os.list_dir(full.clone())? } catch { std.os.Errno { .. } => std.Vec.new() }
+            let git_is_file: bool = false
+            for j in 0..children.len() {
+                let ch = children[j]
+                let cn: str = ch.name.clone()
+                if cn == ".git" {
+                    e.is_git = true
+                    git_is_file = ch.kind is std.sys.FileKind.File
+                } else if cn == ".gitmodules" { e.is_gitmodules = true }
+                else if cn == "mise.toml" { e.is_mise = true }
+                else if cn == "Cargo.toml" { e.is_rust = true }
+                else if cn == "pom.xml" { e.is_maven = true }
+                else if cn == "pubspec.yaml" { e.is_flutter = true }
+                else if cn == "go.mod" { e.is_go = true }
+                else if cn == "pyproject.toml" || cn == "requirements.txt" { e.is_python = true }
+                else if cn == "package.json" { e.is_node = true }
+            }
+            if git_is_file {
+                e.is_worktree = true
+                e.is_worktree_locked = false
+            }
             let full_l: str = try_rs.utils.to_ascii_lower(full.clone())
             e.is_current = cwd_l.len() >= full_l.len()
                 && cwd_l[0..full_l.len()] == full_l
@@ -181,14 +220,30 @@ fn App.load_entries(mut app: App) needs { std.sys.Fs, std.sys.Process, std.sys.E
             app.all_entries.push(e)
         }
     }
+    // Most recently modified first, matching the original TUI.
+    let si = 1u64
+    while si < app.all_entries.len() {
+        let cur = app.all_entries[si].clone()
+        let sj = si
+        while sj > 0u64 && app.all_entries[sj - 1u64].modified_ns < cur.modified_ns {
+            app.all_entries[sj] = app.all_entries[sj - 1u64].clone()
+            sj = sj - 1u64
+        }
+        app.all_entries[sj] = cur
+        si = si + 1u64
+    }
     app.update_search()
+    if app.show_disk ?? true {
+        app.free_space = try_rs.utils.free_space_mb(app.base_path.clone())
+    }
 }
 
-fn fuzzy_score(hay: str, needle: str) -> i64 {
+fn fuzzy_match(hay: str, needle: str) -> (i64, Vec<u64>) {
+    let hits: Vec<u64> = std.Vec.new()
     let h = try_rs.utils.to_ascii_lower(hay)
     let n = try_rs.utils.to_ascii_lower(needle)
-    if n.len() == 0u64 { return 1i64 }
-    if h.len() == 0u64 || n.len() > h.len() { return -1i64 }
+    if n.len() == 0u64 { return (1i64, hits) }
+    if h.len() == 0u64 || n.len() > h.len() { return (-1i64, hits) }
     let hb: [u8] = h
     let nb: [u8] = n
     let hi: u64 = 0u64
@@ -209,16 +264,21 @@ fn fuzzy_score(hay: str, needle: str) -> i64 {
                     if gap > 1u64 { score = score - (gap.to_i64() * 3i64) }
                 }
                 last = hi
+                hits.push(hi)
                 hi = hi + 1u64
                 found = true
                 break
             }
             hi = hi + 1u64
         }
-        if !found { return -1i64 }
+        if !found {
+            hits.clear()
+            return (-1i64, hits)
+        }
         ni = ni + 1u64
     }
-    if score <= 0i64 { 1i64 } else { score }
+    if score <= 0i64 { score = 1i64 }
+    (score, hits)
 }
 
 fn has_exact_match(app: App) -> bool {
@@ -238,18 +298,24 @@ fn App.update_search(mut app: App) {
         }
     } else {
         for i in 0..app.all_entries.len() {
-            let score = fuzzy_score(app.all_entries[i].name.clone(), app.query.clone())
+            let (score, hits) = fuzzy_match(app.all_entries[i].name.clone(), app.query.clone())
             if score >= 0i64 {
                 let e = app.all_entries[i].clone()
                 e.score = score
+                e.match_indices = hits
                 app.filtered.push(e)
-                let j = app.filtered.len() - 1u64
-                if j > 0u64 && app.filtered[j].score > app.filtered[j - 1u64].score {
-                    let tmp = app.filtered[j].clone()
-                    app.filtered[j] = app.filtered[j - 1u64].clone()
-                    app.filtered[j - 1u64] = tmp
-                }
             }
+        }
+        let si = 1u64
+        while si < app.filtered.len() {
+            let cur = app.filtered[si].clone()
+            let sj = si
+            while sj > 0u64 && app.filtered[sj - 1u64].score < cur.score {
+                app.filtered[sj] = app.filtered[sj - 1u64].clone()
+                sj = sj - 1u64
+            }
+            app.filtered[sj] = cur
+            si = si + 1u64
         }
     }
     app.show_new_option = app.query.len() > 0u64 && !has_exact_match(app)
@@ -525,6 +591,7 @@ struct Line {
     bg: tui.Color,
     base_has: bool,
     base_bg: tui.Color,
+    forced_bold: bool,
 }
 
 fn line_new(width: u64, bg: Option<tui.Color>) -> Line {
@@ -545,12 +612,13 @@ fn line_new(width: u64, bg: Option<tui.Color>) -> Line {
         bg: col,
         base_has: has,
         base_bg: col,
+        forced_bold: false,
     }
 }
 
 fn Line.style(mut l: Line, fg: tui.Color, bold: bool) {
     l.buf.push_str("\u{1b}[0m")
-    if bold { l.buf.push_str("\u{1b}[1m") }
+    if bold || l.forced_bold { l.buf.push_str("\u{1b}[1m") }
     l.buf.push_str(ansi_fg(fg))
     if l.has_bg { l.buf.push_str(ansi_bg(l.bg)) }
 }
@@ -571,6 +639,25 @@ fn Line.text(mut l: Line, s: str, fg: tui.Color) {
 fn Line.bold(mut l: Line, s: str, fg: tui.Color) {
     l.style(fg, true)
     l.emit(s)
+}
+
+fn Line.italic(mut l: Line, s: str, fg: tui.Color) {
+    l.buf.push_str("\u{1b}[0m\u{1b}[3m")
+    if l.forced_bold { l.buf.push_str("\u{1b}[1m") }
+    l.buf.push_str(ansi_fg(fg))
+    if l.has_bg { l.buf.push_str(ansi_bg(l.bg)) }
+    l.emit(s)
+}
+
+fn Line.match_text(mut l: Line, s: str, fg: tui.Color) {
+    l.buf.push_str("\u{1b}[0m\u{1b}[1m\u{1b}[4m")
+    l.buf.push_str(ansi_fg(fg))
+    if l.has_bg { l.buf.push_str(ansi_bg(l.bg)) }
+    l.emit(s)
+}
+
+fn Line.txt(mut l: Line, s: str, fg: tui.Color, bold: bool) {
+    if bold { l.bold(s, fg) } else { l.text(s, fg) }
 }
 
 fn Line.fill_to(mut l: Line, target: u64) {
@@ -626,11 +713,14 @@ fn Line.panel_top(mut l: Line, title: str, title_fg: tui.Color, border_fg: tui.C
         l.pad()
         return
     }
-    l.text("╭─ ", border_fg)
-    l.bold(title, title_fg)
-    l.text(" ", border_fg)
+    l.text("┌", border_fg)
+    if title.len() > 0u64 {
+        l.text(" ", border_fg)
+        l.bold(title, title_fg)
+        l.text(" ", border_fg)
+    }
     l.hline_to(w - 1u64, border_fg)
-    l.text("╮", border_fg)
+    l.text("┐", border_fg)
     l.pad()
 }
 
@@ -641,9 +731,9 @@ fn Line.panel_bottom(mut l: Line, border_fg: tui.Color) {
         l.pad()
         return
     }
-    l.text("╰", border_fg)
+    l.text("└", border_fg)
     l.hline_to(w - 1u64, border_fg)
-    l.text("╯", border_fg)
+    l.text("┘", border_fg)
     l.pad()
 }
 
@@ -688,25 +778,6 @@ fn canvas_bg(app: App) -> Option<tui.Color> {
     }
 }
 
-fn entry_icon(app: App, e: Entry) -> (str, tui.Color) {
-    if e.is_rust { return ("R", app.theme.icon_rust) }
-    if e.is_go { return ("G", app.theme.icon_go) }
-    if e.is_python { return ("P", app.theme.icon_python) }
-    if e.is_node { return ("N", app.theme.icon_mise) }
-    if e.is_maven { return ("M", app.theme.icon_maven) }
-    if e.is_git { return ("g", app.theme.icon_git) }
-    ("d", app.theme.icon_folder)
-}
-
-fn push_badge(mut l: Line, letter: str, label: str, color: tui.Color, dim: tui.Color) {
-    l.text("[", dim)
-    l.bold(letter, color)
-    l.text("]", dim)
-    if label.len() > 0u64 {
-        l.text(label, color)
-    }
-}
-
 fn frame_at(mut frame: std.bytes.Bytes, row: u64, col: u64) {
     frame.push_str("\u{1b}[")
     frame.push_u64(row)
@@ -721,42 +792,189 @@ fn push_line_at(mut frame: std.bytes.Bytes, row: u64, col: u64, line: Line) {
     frame.push_str("\u{1b}[0m")
 }
 
-fn tab_label(path: str) -> str {
-    let n = base_name_of(path)
-    if n.len() > 0u64 { clip_cols(n, 14u64) } else { clip_cols(path, 14u64) }
+struct PreviewEntry {
+    name: str,
+    is_dir: bool,
 }
 
-fn build_header(app: App, width: u64) -> Line {
-    let bar_bg = app.theme.list_highlight_bg
-    let bar_fg = app.theme.list_highlight_fg
-    let l = line_new(width, Option.Some { value: bar_bg })
-    l.text(" ", bar_fg)
-    l.bold("try", app.theme.title_try)
-    l.bold("-rs", app.theme.title_rs)
-    l.text("  ", bar_fg)
-    for i in 0..app.tries_dirs.len() {
-        let tab: str = " "
-        std.text.push_u64(mut tab, i + 1u64)
-        tab.push(":")
-        tab.push(tab_label(app.tries_dirs[i]))
-        tab.push(" ")
-        if i == app.active_tab {
-            l.set_bg(Option.Some { value: app.theme.list_selected_fg })
-            l.bold(tab, bar_bg)
-            l.set_bg(Option.Some { value: bar_bg })
-        } else {
-            l.text(tab, bar_fg)
+struct LegendItem {
+    icon: str,
+    label: str,
+    color: tui.Color,
+}
+
+fn char_count(s: str) -> u64 {
+    let n: u64 = 0u64
+    for c in s.chars() { n = n + 1u64 }
+    n
+}
+
+fn first_chars(s: str, n: u64) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    for c in s.chars() {
+        if i >= n { break }
+        out.push(std.text.from_scalar(c))
+        i = i + 1u64
+    }
+    out
+}
+
+fn push_2(mut out: str, n: u64) {
+    if n < 10u64 { out.push("0") }
+    std.text.push_u64(mut out, n)
+}
+
+fn age_of(ns: u64) -> str needs { std.sys.Clock } {
+    let now: i64 = std.time.wall_ns()
+    let then: i64 = ns.to_i64()
+    let secs: u64 = if ns == 0u64 || now <= then { 0u64 } else { ((now - then) / 1_000_000_000i64).to_u64() }
+    let days: u64 = secs / 86400u64
+    let hours: u64 = (secs % 86400u64) / 3600u64
+    let mins: u64 = (secs % 3600u64) / 60u64
+    let out: str = "("
+    push_2(mut out, days)
+    out.push("d ")
+    push_2(mut out, hours)
+    out.push("h ")
+    push_2(mut out, mins)
+    out.push("m)")
+    out
+}
+
+fn created_date_for(app: App, e: Entry) -> str needs { std.sys.Clock } {
+    let fmt: str = match app.date_prefix_format {
+        Option.Some { value } => value,
+        Option.None {} => "%Y-%m-%d",
+    }
+    if fmt == "%Y-%m-%d" && e.name.len() >= 10u64 && e.name.len() > e.display.len() {
+        let candidate: str = e.name[0u64..10u64].clone()
+        if candidate.len() == 10u64 && candidate[4u64..5u64] == "-" && candidate[7u64..8u64] == "-" {
+            return candidate
         }
     }
-    let right: str = " Theme: ${app.theme.name} "
-    l.right_to(width, right, app.theme.title_rs)
-    l.pad()
-    l
+    date_of(e.created_ns)
+}
+
+fn format_size_mb(mb: u64) -> str {
+    if mb == 0u64 { return "---" }
+    if mb >= 1000u64 {
+        let tenths: u64 = (mb * 10u64) / 1024u64
+        let out: str = num_str(tenths / 10u64)
+        out.push(".")
+        out.push(num_str(tenths % 10u64))
+        out.push(" GB")
+        return out
+    }
+    "${num_str(mb)} MB"
+}
+
+fn format_free_mb(v: Option<u64>) -> str {
+    match v {
+        Option.Some { value } => {
+            if value >= 1000u64 {
+                let tenths: u64 = (value * 10u64) / 1024u64
+                let out: str = num_str(tenths / 10u64)
+                out.push(".")
+                out.push(num_str(tenths % 10u64))
+                out.push(" GB")
+                out
+            } else {
+                "${num_str(value)} MB"
+            }
+        }
+        Option.None {} => "N/A",
+    }
+}
+
+fn tech_count(e: Entry) -> u64 {
+    let n: u64 = 0u64
+    if e.is_rust { n = n + 1u64 }
+    if e.is_maven { n = n + 1u64 }
+    if e.is_flutter { n = n + 1u64 }
+    if e.is_go { n = n + 1u64 }
+    if e.is_python { n = n + 1u64 }
+    if e.is_mise { n = n + 1u64 }
+    if e.is_worktree { n = n + 1u64 }
+    if e.is_worktree_locked { n = n + 1u64 }
+    if e.is_gitmodules { n = n + 1u64 }
+    if e.is_git { n = n + 1u64 }
+    n
+}
+
+fn emit_name(mut l: Line, app: App, e: Entry, show_name: str) {
+    let prefix: u64 = if e.name.len() >= e.display.len() { e.name.len() - e.display.len() } else { 0u64 }
+    let hits: Vec<u64> = std.Vec.new()
+    for i in 0..e.match_indices.len() {
+        let m: u64 = e.match_indices[i]
+        if m >= prefix {
+            let d: u64 = m - prefix
+            if d < show_name.len() { hits.push(d) }
+        }
+    }
+    let pos: u64 = 0u64
+    let hi: u64 = 0u64
+    while hi < hits.len() {
+        let start: u64 = hits[hi]
+        let end: u64 = start + 1u64
+        hi = hi + 1u64
+        while hi < hits.len() && hits[hi] == end {
+            end = end + 1u64
+            hi = hi + 1u64
+        }
+        if end > show_name.len() { end = show_name.len() }
+        if start > pos && start <= show_name.len() {
+            l.text(show_name[pos..start].clone(), app.theme.list_highlight_fg)
+        }
+        if end > start {
+            l.match_text(show_name[start..end].clone(), app.theme.list_match_fg)
+        }
+        pos = end
+    }
+    if pos < show_name.len() {
+        l.text(show_name[pos..show_name.len()].clone(), app.theme.list_highlight_fg)
+    }
+}
+
+fn show_disk_on(app: App) -> bool {
+    app.show_disk ?? true
+}
+
+fn preview_on(app: App) -> bool {
+    app.show_preview ?? true
+}
+
+fn legend_on(app: App) -> bool {
+    app.show_legend ?? true
+}
+
+fn right_panel_enabled(app: App) -> bool {
+    app.right_panel_visible && (show_disk_on(app) || preview_on(app) || legend_on(app))
+}
+
+fn right_panel_width(app: App, cols: u64) -> u64 {
+    let pct: i64 = match app.right_panel_width {
+        Option.Some { value } => value,
+        Option.None {} => 25i64,
+    }
+    let clamped: u64 = if pct < 10i64 { 10u64 } else if pct > 90i64 { 90u64 } else { pct.to_u64() }
+    let left: u64 = (cols * (100u64 - clamped)) / 100u64
+    cols - left
 }
 
 fn build_search_top(app: App, width: u64) -> Line {
     let l = line_new(width, canvas_bg(app))
-    l.panel_top("Search", app.theme.search_title, app.theme.search_border)
+    l.panel_top("Search/New", app.theme.search_title, app.theme.search_border)
+    l
+}
+
+fn build_search_mid(app: App, width: u64) -> Line {
+    let l = line_new(width, canvas_bg(app))
+    l.panel_begin(app.theme.search_border)
+    l.set_bg(canvas_bg(app))
+    l.text(" ", app.theme.helpers_colors)
+    l.text(app.query, app.theme.search_title)
+    l.panel_end(app.theme.search_border)
     l
 }
 
@@ -766,369 +984,291 @@ fn build_search_bottom(app: App, width: u64) -> Line {
     l
 }
 
-fn build_search_mid(app: App, width: u64) -> Line {
-    let bg = canvas_bg(app)
-    let l = line_new(width, bg)
-    l.panel_begin(app.theme.search_border)
-    l.set_bg(bg)
-    l.bold(" Search  › ", app.theme.search_title)
-    if app.query.len() > 0u64 {
-        l.bold(app.query, app.theme.list_highlight_fg)
-    } else {
-        l.text("type to filter or create a new folder", app.theme.helpers_colors)
-    }
-    l.bold("▌", app.theme.search_title)
-    let count = " ${num_str(app.filtered.len())} / ${num_str(app.all_entries.len())} "
-    if width > 2u64 {
-        l.right_to(width - 1u64, count, app.theme.helpers_colors)
-    }
-    l.panel_end(app.theme.search_border)
-    l
-}
-
 fn build_search_inline(app: App, width: u64) -> Line {
-    let bg = canvas_bg(app)
-    let l = line_new(width, bg)
-    l.bold(" Search  › ", app.theme.search_title)
-    if app.query.len() > 0u64 {
-        l.bold(app.query, app.theme.list_highlight_fg)
-    } else {
-        l.text("type to filter or create a new folder", app.theme.helpers_colors)
-    }
-    l.bold("▌", app.theme.search_title)
-    let count = " ${num_str(app.filtered.len())} / ${num_str(app.all_entries.len())} "
-    l.right_to(width, count, app.theme.helpers_colors)
+    let l = line_new(width, canvas_bg(app))
+    l.bold(" Search/New ", app.theme.search_title)
+    l.text(app.query, app.theme.search_title)
     l.pad()
     l
 }
 
-fn left_has_date(width: u64) -> bool {
-    width >= 44u64
+fn build_folders_top(app: App, width: u64) -> Line {
+    let l = line_new(width, canvas_bg(app))
+    l.panel_top("Folders", app.theme.folder_title, app.theme.folder_border)
+    l
 }
 
-fn right_panel_enabled(app: App, cols: u64) -> bool {
-    let preview_on = app.show_preview ?? true
-    app.right_panel_visible && preview_on && cols >= 96u64
+fn build_folders_bottom(app: App, width: u64) -> Line {
+    let l = line_new(width, canvas_bg(app))
+    l.panel_bottom(app.theme.folder_border)
+    l
 }
 
-fn right_panel_width(app: App, cols: u64) -> u64 {
-    let want = match app.right_panel_width {
-        Option.Some { value } => if value > 0i64 { value.to_u64() } else { 34u64 },
-        Option.None {} => 34u64,
-    }
-    let w = want
-    if w < 24u64 { w = 24u64 }
-    let maxw = cols / 2u64
-    if w > maxw { w = maxw }
-    w
+fn emit_tech_icons(mut l: Line, app: App, e: Entry) {
+    if e.is_rust { l.text("\u{e7a8} ", app.theme.icon_rust) }
+    if e.is_maven { l.text("\u{e738} ", app.theme.icon_maven) }
+    if e.is_flutter { l.text("\u{e64c} ", app.theme.icon_flutter) }
+    if e.is_go { l.text("\u{e627} ", app.theme.icon_go) }
+    if e.is_python { l.text("\u{e73c} ", app.theme.icon_python) }
+    if e.is_mise { l.text("\u{f0b14} ", app.theme.icon_mise) }
+    if e.is_worktree { l.text("\u{f0645} ", app.theme.icon_worktree) }
+    if e.is_worktree_locked { l.text("\u{f023} ", app.theme.icon_worktree_lock) }
+    if e.is_gitmodules { l.text("\u{f414} ", app.theme.icon_gitmodules) }
+    if e.is_git { l.text("\u{f1d2} ", app.theme.icon_git) }
 }
 
-fn show_disk_on(app: App) -> bool {
-    app.show_disk ?? false
-}
-
-fn legend_on(app: App) -> bool {
-    app.show_legend ?? true
-}
-
-fn build_left_row(app: App, width: u64, y: u64, main_top: u64, main_bottom: u64, scroll: u64, list_rows: u64) -> Line needs { std.sys.Clock } {
+fn build_folders_row(app: App, width: u64, row_idx: u64, list_rows: u64, scroll: u64) -> Line needs { std.sys.Clock } {
     let bg = canvas_bg(app)
     let l = line_new(width, bg)
     let border = app.theme.folder_border
-    if y == main_top {
-        let title: str = "Folders ("
-        title.push(num_str(app.filtered.len()))
-        title.push(")")
-        l.panel_top(title, app.theme.folder_title, border)
-        return l
-    }
-    if y == main_top + 1u64 {
+    let total: u64 = app.filtered.len() + (if app.show_new_option { 1u64 } else { 0u64 })
+    let idx: u64 = scroll + row_idx
+    if row_idx >= list_rows || idx >= total {
         l.panel_begin(border)
         l.set_bg(bg)
-        l.text("  ", app.theme.folder_title)
-        if left_has_date(width) {
-            l.bold("TYPE ", app.theme.folder_title)
-            l.bold("MODIFIED    ", app.theme.folder_title)
-        } else {
-            l.bold("TYPE ", app.theme.folder_title)
-        }
-        l.bold("NAME", app.theme.folder_title)
+        l.text(" ", app.theme.helpers_colors)
         l.panel_end(border)
         return l
     }
-    if y == main_top + 2u64 {
-        l.panel_sep(border)
+    let selected: bool = idx == app.selected_index
+    l.panel_begin(border)
+    l.set_bg(bg)
+    l.text(" ", app.theme.helpers_colors)
+    if selected {
+        l.set_bg(Option.Some { value: app.theme.list_highlight_bg })
+        l.forced_bold = true
+    }
+    if selected {
+        l.text("\u{2192} ", app.theme.list_highlight_fg)
+    } else {
+        l.text("  ", app.theme.helpers_colors)
+    }
+    if idx < app.filtered.len() {
+        let e: Entry = app.filtered[idx].clone()
+        if e.is_current {
+            l.bold("* ", app.theme.list_match_fg)
+        } else {
+            l.text("  ", app.theme.list_highlight_fg)
+        }
+        l.text("\u{f0770} ", app.theme.icon_folder)
+        let created: str = created_date_for(app, e.clone())
+        let created_w: u64 = text_width(created)
+        l.text(created.clone(), app.theme.list_date)
+        l.text(" ", app.theme.list_highlight_fg)
+        let age_str: str = age_of(e.modified_ns)
+        let date_w: u64 = text_width(age_str)
+        let icons_w: u64 = tech_count(e.clone()) * 2u64
+        let row_w: u64 = if width > 7u64 { width - 7u64 } else { 0u64 }
+        let reserved: u64 = date_w + icons_w + 3u64 + created_w + 2u64
+        let available: u64 = if row_w > reserved { row_w - reserved } else { 0u64 }
+        let name_chars: u64 = char_count(e.display.clone())
+        let show_name: str = e.display.clone()
+        let truncated: bool = false
+        if name_chars > available {
+            let safe_chars: u64 = if available > 3u64 { available - 3u64 } else { 0u64 }
+            show_name = first_chars(e.display.clone(), safe_chars)
+            truncated = true
+        }
+        emit_name(mut l, app, e.clone(), show_name.clone())
+        if truncated {
+            l.text("...", app.theme.list_highlight_fg)
+            l.fill_to(l.used + 1u64)
+        } else {
+            let used_w: u64 = 3u64 + created_w + 1u64 + name_chars + date_w + icons_w
+            let pad_cols: u64 = if row_w > used_w { row_w - used_w } else { 0u64 }
+            if pad_cols > 0u64 { l.fill_to(l.used + pad_cols) }
+        }
+        emit_tech_icons(mut l, app, e.clone())
+        l.text(age_str, app.theme.list_date)
+    } else {
+        l.text("  ", app.theme.search_title)
+        l.italic("Create new: ${app.query}", app.theme.search_title)
+        if width > 2u64 { l.fill_to(width - 2u64) }
+    }
+    l.restore_bg()
+    l.forced_bold = false
+    l.panel_end(border)
+    l
+}
+
+fn legend_items(app: App) -> [LegendItem; 10] {
+    [
+        LegendItem { icon: "\u{e7a8}", label: "Rust", color: app.theme.icon_rust },
+        LegendItem { icon: "\u{e738}", label: "Maven", color: app.theme.icon_maven },
+        LegendItem { icon: "\u{e64c}", label: "Flutter", color: app.theme.icon_flutter },
+        LegendItem { icon: "\u{e627}", label: "Go", color: app.theme.icon_go },
+        LegendItem { icon: "\u{e73c}", label: "Python", color: app.theme.icon_python },
+        LegendItem { icon: "\u{f0b14}", label: "Mise", color: app.theme.icon_mise },
+        LegendItem { icon: "\u{f023}", label: "Locked", color: app.theme.icon_worktree_lock },
+        LegendItem { icon: "\u{f0645}", label: "Worktree", color: app.theme.icon_worktree },
+        LegendItem { icon: "\u{f414}", label: "Submodule", color: app.theme.icon_gitmodules },
+        LegendItem { icon: "\u{f1d2}", label: "Git", color: app.theme.icon_git },
+    ]
+}
+
+fn legend_line_count(app: App, inner_w: u64) -> u64 {
+    let items = legend_items(app)
+    let lines: u64 = 1u64
+    let used: u64 = 0u64
+    for idx in 0..10u64 {
+        let it = items[idx]
+        let item_w: u64 = text_width(it.icon) + 1u64 + text_width(it.label)
+        let sep: u64 = if idx == 0u64 { 0u64 } else { 2u64 }
+        if used > 0u64 && used + sep + item_w > inner_w {
+            lines = lines + 1u64
+            used = item_w
+        } else {
+            used = used + sep + item_w
+        }
+    }
+    lines
+}
+
+fn build_disk_row(app: App, width: u64, rel: u64, height: u64) -> Line {
+    let bg = canvas_bg(app)
+    let l = line_new(width, bg)
+    let border = app.theme.disk_border
+    if height <= 1u64 {
+        l.panel_top("Disk", app.theme.disk_title, border)
         return l
     }
-    if y == main_bottom {
+    if rel == 0u64 {
+        l.panel_top("Disk", app.theme.disk_title, border)
+        return l
+    }
+    if rel == height - 1u64 {
         l.panel_bottom(border)
         return l
     }
-    let row_idx = y - (main_top + 3u64)
-    let total = app.filtered.len() + (if app.show_new_option { 1u64 } else { 0u64 })
     l.panel_begin(border)
-    if row_idx >= list_rows {
-        l.panel_end(border)
+    l.set_bg(bg)
+    l.text(" ", app.theme.helpers_colors)
+    let inner: u64 = if width > 4u64 { width - 4u64 } else { 0u64 }
+    let used_s: str = format_size_mb(app.folder_size_mb)
+    let free_s: str = format_free_mb(app.free_space)
+    let total: u64 = 2u64 + text_width("Used: ") + text_width(used_s) + 3u64 + text_width("Free: ") + text_width(free_s)
+    let left: u64 = if inner > total { (inner - total) / 2u64 } else { 0u64 }
+    l.fill_to(2u64 + left)
+    l.text("\u{f02ca} ", app.theme.title_rs)
+    l.text("Used: ", app.theme.helpers_colors)
+    l.text(used_s, app.theme.status_message)
+    l.text(" | ", app.theme.helpers_colors)
+    l.text("Free: ", app.theme.helpers_colors)
+    l.text(free_s, app.theme.status_message)
+    l.panel_end(border)
+    l
+}
+
+fn build_legend_row(app: App, width: u64, rel: u64, height: u64) -> Line {
+    let bg = canvas_bg(app)
+    let l = line_new(width, bg)
+    let border = app.theme.legends_border
+    if height <= 1u64 {
+        l.panel_top("Legends", app.theme.legends_title, border)
         return l
     }
-    let idx = scroll + row_idx
-    if idx >= total {
-        if total == 0u64 && row_idx == 0u64 {
-            l.set_bg(bg)
-            l.text("  ", app.theme.helpers_colors)
-            if app.query.len() > 0u64 {
-                l.text("No folders match this search.", app.theme.helpers_colors)
-            } else {
-                l.text("No folders yet - type a name and press Enter.", app.theme.helpers_colors)
-            }
-        }
-        l.panel_end(border)
+    if rel == 0u64 {
+        l.panel_top("Legends", app.theme.legends_title, border)
         return l
     }
-    let selected = idx == app.selected_index
-    if selected {
-        l.set_bg(Option.Some { value: app.theme.list_highlight_bg })
-    } else {
-        l.set_bg(bg)
+    if rel == height - 1u64 {
+        l.panel_bottom(border)
+        return l
     }
-    let sel_fg = if selected { app.theme.list_selected_fg } else { app.theme.list_highlight_fg }
-    let dim = if selected { sel_fg } else { app.theme.helpers_colors }
-    if idx < app.filtered.len() {
-        let e = app.filtered[idx]
-        let date_on = left_has_date(width)
-        if selected {
-            l.bold("▌ ", app.theme.title_try)
+    l.panel_begin(border)
+    l.set_bg(bg)
+    l.text(" ", app.theme.helpers_colors)
+    let inner_w: u64 = if width > 4u64 { width - 4u64 } else { 0u64 }
+    let items = legend_items(app)
+    let target_line: u64 = rel - 1u64
+    let line_idx: u64 = 0u64
+    let item_used: u64 = 0u64
+    for i in 0..10u64 {
+        let it = items[i]
+        let iw: u64 = text_width(it.icon) + 1u64 + text_width(it.label)
+        let sep: u64 = if i == 0u64 { 0u64 } else { 2u64 }
+        if item_used > 0u64 && item_used + sep + iw > inner_w {
+            line_idx = line_idx + 1u64
+            item_used = 0u64
+        }
+        if line_idx > target_line { break }
+        if line_idx == target_line {
+            if item_used > 0u64 { l.text("  ", app.theme.helpers_colors) }
+            l.text(it.icon, it.color)
+            l.text(" ", app.theme.helpers_colors)
+            l.text(it.label, app.theme.helpers_colors)
+        }
+        if item_used > 0u64 {
+            item_used = item_used + 2u64 + iw
         } else {
-            l.text("  ", dim)
+            item_used = iw
         }
-        let (letter, icolor) = entry_icon(app, e)
-        l.text("[", dim)
-        l.bold(letter, icolor)
-        l.text("]  ", dim)
-        if date_on {
-            let dcolor = if selected { sel_fg } else { app.theme.list_date }
-            l.text(date_of(e.modified_ns), dcolor)
-            l.text("  ", dim)
-        }
-        let name_fg = if selected {
-            sel_fg
-        } else if app.query.len() > 0u64 || e.is_current {
-            app.theme.list_match_fg
-        } else {
-            app.theme.list_highlight_fg
-        }
-        if selected {
-            l.bold(e.display, name_fg)
-        } else {
-            l.text(e.display, name_fg)
-        }
-        if e.is_current {
-            l.text(" ", dim)
-            l.text("●", if selected { sel_fg } else { app.theme.list_match_fg })
-            if width > 44u64 {
-                l.text(" cwd", if selected { sel_fg } else { app.theme.list_match_fg })
-            }
-        }
-    } else {
-        if selected {
-            l.bold("▌ ", app.theme.title_try)
-        } else {
-            l.text("  ", dim)
-        }
-        l.text("[", dim)
-        l.bold("+", if selected { sel_fg } else { app.theme.list_match_fg })
-        l.text("]  ", dim)
-        if left_has_date(width) { l.text("            ", dim) }
-        l.bold("Create new: ", if selected { sel_fg } else { app.theme.list_match_fg })
-        l.text(app.query, sel_fg)
     }
     l.panel_end(border)
     l
 }
 
-fn right_legend_h(app: App, inner_rows: u64) -> u64 {
-    if legend_on(app) && inner_rows >= 8u64 { 5u64 } else { 0u64 }
+fn load_preview(app: App) -> Vec<PreviewEntry> needs { std.sys.Fs, std.os.Libc } {
+    let out: Vec<PreviewEntry> = std.Vec.new()
+    if selected_is_new(app) { return out }
+    if app.selected_index >= app.filtered.len() { return out }
+    let e = app.filtered[app.selected_index].clone()
+    let path: str = try_rs.utils.join_path(app.base_path.clone(), e.name.clone())
+    let items = try { std.os.list_dir(path)? } catch { std.os.Errno { .. } => return out }
+    for i in 0..items.len() {
+        if out.len() >= 128u64 { break }
+        out.push(PreviewEntry { name: items[i].name.clone(), is_dir: items[i].kind is std.sys.FileKind.Dir })
+    }
+    out
 }
 
-fn right_detail_row(mut l: Line, app: App, idx: u64, content_rows: u64, inner_w: u64) needs { std.sys.Clock, std.os.Libc } {
-    let label_fg = app.theme.search_title
-    let value_fg = app.theme.list_highlight_fg
-    let dim = app.theme.helpers_colors
-    let create_new = selected_is_new(app)
-    let has_sel = app.selected_index < app.filtered.len() && !create_new
-    if create_new {
-        if idx == 0u64 {
-            l.bold("Create new folder", app.theme.preview_title)
-        } else if idx == 1u64 {
-            l.bold(app.query, app.theme.list_match_fg)
-        } else if idx == 3u64 {
-            l.bold("NAME", label_fg)
-        } else if idx == 4u64 {
-            l.text(app.query, value_fg)
-        } else if idx == 6u64 {
-            l.text("Press Enter to create this folder.", dim)
-        } else if idx == 7u64 {
-            l.text("Ctrl+E creates and opens in editor.", dim)
-        }
-        return
-    }
-    if has_sel {
-        let e = app.filtered[app.selected_index]
-        if idx == 0u64 {
-            l.bold(e.display, app.theme.preview_title)
-        } else if idx == 1u64 {
-            if e.is_rust {
-                push_badge(mut l, "R", "Rust", app.theme.icon_rust, dim)
-                l.text(" ", dim)
-            }
-            if e.is_go {
-                push_badge(mut l, "G", "Go", app.theme.icon_go, dim)
-                l.text(" ", dim)
-            }
-            if e.is_python {
-                push_badge(mut l, "P", "Python", app.theme.icon_python, dim)
-                l.text(" ", dim)
-            }
-            if e.is_node {
-                push_badge(mut l, "N", "Node", app.theme.icon_mise, dim)
-                l.text(" ", dim)
-            }
-            if e.is_maven {
-                push_badge(mut l, "M", "Maven", app.theme.icon_maven, dim)
-                l.text(" ", dim)
-            }
-            if e.is_git {
-                push_badge(mut l, "g", "git", app.theme.icon_git, dim)
-                l.text(" ", dim)
-            }
-            if e.is_current {
-                push_badge(mut l, "●", "cwd", app.theme.list_match_fg, dim)
-            }
-        } else if idx == 3u64 {
-            l.bold("PATH", label_fg)
-        } else if idx == 4u64 {
-            l.text(try_rs.utils.join_path(app.base_path, e.name), value_fg)
-        } else if idx == 5u64 {
-            l.bold("MODIFIED", label_fg)
-        } else if idx == 6u64 {
-            l.text(date_of(e.modified_ns), value_fg)
-        } else if idx == 7u64 {
-            if app.query.len() > 0u64 {
-                l.bold("MATCH SCORE", label_fg)
-            } else if show_disk_on(app) {
-                l.bold("SIZE ON DISK", label_fg)
-            }
-        } else if idx == 8u64 {
-            if app.query.len() > 0u64 {
-                l.text("${num_str(e.score.to_u64())}", value_fg)
-            } else if show_disk_on(app) {
-                let full = try_rs.utils.join_path(app.base_path, e.name)
-                let mb = try_rs.utils.folder_size_mb(full)
-                l.text("${num_str(mb)} MB", value_fg)
-            }
-        } else if idx == 9u64 && app.query.len() > 0u64 && show_disk_on(app) {
-            l.bold("SIZE ON DISK", label_fg)
-        } else if idx == 10u64 && app.query.len() > 0u64 && show_disk_on(app) {
-            let full = try_rs.utils.join_path(app.base_path, e.name)
-            let mb = try_rs.utils.folder_size_mb(full)
-            l.text("${num_str(mb)} MB", value_fg)
-        }
-        return
-    }
-    if idx == 0u64 {
-        l.bold("Nothing selected", app.theme.preview_title)
-    } else if idx == 1u64 {
-        l.text("Type to search or create a folder.", dim)
-    } else if idx == 3u64 {
-        l.text("Enter creates when no folder matches.", dim)
-    } else if idx == 5u64 && app.base_path.len() > 0u64 {
-        l.bold("BASE PATH", label_fg)
-    } else if idx == 6u64 && app.base_path.len() > 0u64 {
-        l.text(app.base_path, value_fg)
-    }
-}
-
-fn right_legend_row(mut l: Line, app: App, li: u64, inner_w: u64) {
-    let dim = app.theme.helpers_colors
-    if li == 1u64 {
-        l.bold("LEGEND", app.theme.legends_title)
-    } else if li == 2u64 {
-        push_badge(mut l, "R", "Rust", app.theme.icon_rust, dim)
-        l.text("  ", dim)
-        push_badge(mut l, "G", "Go", app.theme.icon_go, dim)
-        l.text("  ", dim)
-        push_badge(mut l, "P", "Python", app.theme.icon_python, dim)
-    } else if li == 3u64 {
-        push_badge(mut l, "N", "Node", app.theme.icon_mise, dim)
-        l.text("  ", dim)
-        push_badge(mut l, "M", "Maven", app.theme.icon_maven, dim)
-        l.text("  ", dim)
-        push_badge(mut l, "g", "git", app.theme.icon_git, dim)
-    } else if li == 4u64 {
-        push_badge(mut l, "●", "cwd", app.theme.list_match_fg, dim)
-        l.text("  ", dim)
-        push_badge(mut l, "d", "folder", app.theme.icon_folder, dim)
-    }
-}
-
-fn build_right_row(app: App, width: u64, y: u64, main_top: u64, main_bottom: u64) -> Line needs { std.sys.Clock, std.os.Libc } {
+fn build_preview_row(app: App, width: u64, rel: u64, height: u64, entries: Vec<PreviewEntry>) -> Line {
     let bg = canvas_bg(app)
     let l = line_new(width, bg)
     let border = app.theme.preview_border
-    if y == main_top {
-        if selected_is_new(app) {
-            l.panel_top("Create", app.theme.preview_title, border)
-        } else {
-            l.panel_top("Preview", app.theme.preview_title, border)
-        }
+    if height <= 1u64 {
+        l.panel_top("Preview", app.theme.preview_title, border)
         return l
     }
-    if y == main_bottom {
+    if rel == 0u64 {
+        l.panel_top("Preview", app.theme.preview_title, border)
+        return l
+    }
+    if rel == height - 1u64 {
         l.panel_bottom(border)
         return l
     }
-    let inner_rows = main_bottom - main_top - 1u64
-    let idx = y - main_top - 1u64
     l.panel_begin(border)
     l.set_bg(bg)
-    let legend_h = right_legend_h(app, inner_rows)
-    let content_rows = inner_rows - legend_h
-    let inner_w = if width > 2u64 { width - 2u64 } else { 0u64 }
-    if idx < content_rows {
-        right_detail_row(mut l, app, idx, content_rows, inner_w)
-    } else {
-        right_legend_row(mut l, app, idx - content_rows, inner_w)
+    l.text(" ", app.theme.helpers_colors)
+    let idx: u64 = rel - 1u64
+    if selected_is_new(app) {
+        if idx == 0u64 { l.italic("(new folder)", app.theme.search_title) }
+    } else if entries.len() == 0u64 {
+        if idx == 0u64 { l.text(" (empty) ", app.theme.helpers_colors) }
+    } else if idx < entries.len() {
+        let pe = entries[idx]
+        if pe.is_dir {
+            l.text("\u{f0770} ", app.theme.icon_folder)
+        } else {
+            l.text("\u{f0219} ", app.theme.icon_file)
+        }
+        l.text(pe.name.clone(), app.theme.list_highlight_fg)
     }
     l.panel_end(border)
     l
 }
 
-fn push_hint(mut l: Line, key: str, desc: str, key_fg: tui.Color, dim: tui.Color) {
-    l.text("  ", dim)
-    l.bold(key, key_fg)
-    l.text(" ", dim)
-    l.text(desc, dim)
-}
-
-fn build_status(app: App, width: u64) -> Line {
-    let bg = canvas_bg(app)
-    let l = line_new(width, bg)
-    match app.status_message {
-        Option.Some { value } => {
-            l.bold(" ● ", app.theme.status_message)
-            l.text(value, app.theme.status_message)
-        }
-        Option.None {} => {
-            l.text(" ● ", app.theme.list_match_fg)
-            let counts = " ${num_str(app.filtered.len())}/${num_str(app.all_entries.len())} folders"
-            l.text(counts, app.theme.list_highlight_fg)
-            l.text("  ·  ", app.theme.helpers_colors)
-            if app.base_path.len() > 0u64 {
-                l.text(app.base_path, app.theme.helpers_colors)
-            } else {
-                l.text("(no directory)", app.theme.helpers_colors)
-            }
-            l.text("  ·  Tab ${num_str(app.active_tab + 1u64)}/${num_str(app.tries_dirs.len())}", app.theme.helpers_colors)
+fn build_tabs(app: App, width: u64) -> Line {
+    let l = line_new(width, canvas_bg(app))
+    for i in 0..app.tries_dirs.len() {
+        let path: str = app.tries_dirs[i].clone()
+        let bn: str = base_name_of(path.clone())
+        let name: str = if bn.len() > 0u64 { bn } else { path }
+        if i == app.active_tab {
+            l.bold("[${name}]", app.theme.list_highlight_fg)
+        } else {
+            l.text(" ${name}", app.theme.helpers_colors)
         }
     }
     l.pad()
@@ -1136,154 +1276,196 @@ fn build_status(app: App, width: u64) -> Line {
 }
 
 fn build_footer(app: App, width: u64) -> Line {
-    let bg = canvas_bg(app)
-    let l = line_new(width, bg)
-    let key = app.theme.search_title
+    let l = line_new(width, canvas_bg(app))
     let dim = app.theme.helpers_colors
-    if app.mode == 1u64 {
-        push_hint(mut l, "y", "delete", key, dim)
-        push_hint(mut l, "n / Esc", "cancel", key, dim)
-    } else if app.mode == 2u64 {
-        push_hint(mut l, "Enter", "confirm", key, dim)
-        push_hint(mut l, "Esc", "cancel", key, dim)
-        push_hint(mut l, "Backspace", "erase", key, dim)
-    } else if app.mode == 3u64 {
-        push_hint(mut l, "Up/Down", "preview", key, dim)
-        push_hint(mut l, "Enter", "save theme", key, dim)
-        push_hint(mut l, "Space", "transparent", key, dim)
-        push_hint(mut l, "Esc", "cancel", key, dim)
-    } else if app.mode == 4u64 {
-        push_hint(mut l, "Esc / Enter", "close about", key, dim)
-    } else if app.mode == 5u64 {
-        push_hint(mut l, "Up/Down", "target", key, dim)
-        push_hint(mut l, "Enter", "move folder", key, dim)
-        push_hint(mut l, "Esc", "cancel", key, dim)
-    } else if width >= 104u64 {
-        push_hint(mut l, "Enter", "open", key, dim)
-        push_hint(mut l, "Ctrl+D", "delete", key, dim)
-        push_hint(mut l, "Ctrl+R", "rename", key, dim)
-        push_hint(mut l, "Ctrl+E", "editor", key, dim)
-        push_hint(mut l, "Ctrl+T", "theme", key, dim)
-        push_hint(mut l, "Ctrl+A", "about", key, dim)
-        push_hint(mut l, "Alt+M", "move", key, dim)
-        push_hint(mut l, "Alt+P", "panel", key, dim)
-        push_hint(mut l, "Esc", "quit", key, dim)
-    } else if width >= 64u64 {
-        push_hint(mut l, "Enter", "open", key, dim)
-        push_hint(mut l, "^D", "del", key, dim)
-        push_hint(mut l, "^R", "rename", key, dim)
-        push_hint(mut l, "^E", "edit", key, dim)
-        push_hint(mut l, "^T", "theme", key, dim)
-        push_hint(mut l, "^A", "about", key, dim)
-        push_hint(mut l, "M-m", "move", key, dim)
-        push_hint(mut l, "Esc", "quit", key, dim)
-    } else {
-        push_hint(mut l, "Enter", "open", key, dim)
-        push_hint(mut l, "Esc", "quit", key, dim)
+    match app.status_message.clone() {
+        Option.Some { value } => {
+            let tw: u64 = text_width(value)
+            let start: u64 = if width > tw { (width - tw) / 2u64 } else { 0u64 }
+            l.fill_to(start)
+            l.bold(value, app.theme.status_message)
+            l.pad()
+            return l
+        }
+        Option.None {} => {}
     }
+    let with_tabs: bool = app.tries_dirs.len() > 1u64
+    let full: str = if with_tabs {
+        "\u{2191}\u{2193} Nav | Enter Select | Ctrl+D Del | Ctrl+R Rename | Ctrl+E Edit | Ctrl+T Theme | \u{2190}\u{2192} Tab | Ctrl+A About | Alt+M Move | Alt+P Panel | Esc/Ctrl+C Quit"
+    } else {
+        "\u{2191}\u{2193} Nav | Enter Select | Ctrl+D Del | Ctrl+R Rename | Ctrl+E Edit | Ctrl+T Theme | Ctrl+A About | Alt+M Move | Alt+P Panel | Esc/Ctrl+C Quit"
+    }
+    let tw: u64 = text_width(full)
+    let start: u64 = if width > tw { (width - tw) / 2u64 } else { 0u64 }
+    l.fill_to(start)
+    l.bold("\u{2191}\u{2193}", dim)
+    l.text(" Nav | ", dim)
+    l.bold("Enter", dim)
+    l.text(" Select | ", dim)
+    l.bold("Ctrl+D", dim)
+    l.text(" Del | ", dim)
+    l.bold("Ctrl+R", dim)
+    l.text(" Rename | ", dim)
+    l.bold("Ctrl+E", dim)
+    l.text(" Edit | ", dim)
+    l.bold("Ctrl+T", dim)
+    l.text(" Theme | ", dim)
+    if with_tabs {
+        l.bold("\u{2190}\u{2192}", dim)
+        l.text(" Tab | ", dim)
+    }
+    l.bold("Ctrl+A", dim)
+    l.text(" About | ", dim)
+    l.bold("Alt+M", dim)
+    l.text(" Move | ", dim)
+    l.bold("Alt+P", dim)
+    l.text(" Panel | ", dim)
+    l.bold("Esc/Ctrl+C", dim)
+    l.text(" Quit", dim)
     l.pad()
     l
 }
 
-fn build_tiny_row(app: App, width: u64, row_idx: u64, list_rows: u64, scroll: u64) -> Line {
-    let bg = canvas_bg(app)
-    let l = line_new(width, bg)
-    let total = app.filtered.len() + (if app.show_new_option { 1u64 } else { 0u64 })
-    let idx = scroll + row_idx
-    if row_idx >= list_rows || idx >= total {
-        l.pad()
-        return l
-    }
-    let selected = idx == app.selected_index
-    if selected {
-        l.set_bg(Option.Some { value: app.theme.list_highlight_bg })
-    } else {
-        l.set_bg(bg)
-    }
-    let sel_fg = if selected { app.theme.list_selected_fg } else { app.theme.list_highlight_fg }
-    let dim = if selected { sel_fg } else { app.theme.helpers_colors }
-    if idx < app.filtered.len() {
-        let e = app.filtered[idx]
-        if selected { l.bold("> ", app.theme.title_try) } else { l.text("  ", dim) }
-        let (letter, icolor) = entry_icon(app, e)
-        l.text("[", dim)
-        l.bold(letter, icolor)
-        l.text("]  ", dim)
-        let name_fg = if selected { sel_fg } else if e.is_current { app.theme.list_match_fg } else { app.theme.list_highlight_fg }
-        if selected { l.bold(e.display, name_fg) } else { l.text(e.display, name_fg) }
-        if e.is_current { l.text(" ●", dim) }
-    } else {
-        if selected { l.bold("> ", app.theme.title_try) } else { l.text("  ", dim) }
-        l.bold("[+] Create new: ", if selected { sel_fg } else { app.theme.list_match_fg })
-        l.text(app.query, sel_fg)
-    }
-    l.pad()
-    l
-}
-
-fn draw_tiny(mut frame: std.bytes.Bytes, app: App, cols: u64, rows: u64) {
-    let header = build_header(app, cols)
-    push_line_at(mut frame, 1u64, 1u64, header)
-    if rows >= 2u64 {
-        let search = build_search_inline(app, cols)
-        push_line_at(mut frame, 2u64, 1u64, search)
-    }
+fn draw_tiny(mut frame: std.bytes.Bytes, app: App, cols: u64, rows: u64) needs { std.sys.Clock } {
+    if rows < 1u64 { return }
+    let search = build_search_inline(app, cols)
+    push_line_at(mut frame, 1u64, 1u64, search)
     if rows >= 5u64 {
-        let list_top = 3u64
-        let list_bottom = rows - 1u64
-        let list_rows = list_bottom - list_top + 1u64
-        let scroll: u64 = if app.selected_index >= list_rows { app.selected_index - list_rows + 1u64 } else { 0u64 }
+        let fold_top: u64 = 2u64
+        let fold_bottom: u64 = rows - 1u64
+        let top = build_folders_top(app, cols)
+        push_line_at(mut frame, fold_top, 1u64, top)
+        let bot = build_folders_bottom(app, cols)
+        push_line_at(mut frame, fold_bottom, 1u64, bot)
+        let list_top: u64 = fold_top + 1u64
+        let list_rows: u64 = fold_bottom - list_top
+        let total: u64 = app.filtered.len() + (if app.show_new_option { 1u64 } else { 0u64 })
+        let selected: u64 = if app.selected_index >= total && total > 0u64 { total - 1u64 } else { app.selected_index }
+        let window_start: u64 = if list_rows == 0u64 || total <= list_rows {
+            0u64
+        } else {
+            let a: u64 = if selected >= list_rows - 1u64 { selected - (list_rows - 1u64) } else { 0u64 }
+            let maxs: u64 = total - list_rows
+            if a < maxs { a } else { maxs }
+        }
         for i in 0..list_rows {
-            let row = build_tiny_row(app, cols, i, list_rows, scroll)
+            let row = build_folders_row(app, cols, i, list_rows, window_start)
             push_line_at(mut frame, list_top + i, 1u64, row)
         }
+    } else if rows >= 3u64 {
+        let top = build_folders_top(app, cols)
+        push_line_at(mut frame, 2u64, 1u64, top)
     }
     let footer = build_footer(app, cols)
     push_line_at(mut frame, rows, 1u64, footer)
 }
 
-fn draw_full(mut frame: std.bytes.Bytes, app: App, cols: u64, rows: u64) needs { std.sys.Clock, std.os.Libc } {
-    let header = build_header(app, cols)
-    push_line_at(mut frame, 1u64, 1u64, header)
-    let search_h = if rows >= 16u64 { 3u64 } else { 1u64 }
-    if search_h == 3u64 {
-        let top = build_search_top(app, cols)
-        push_line_at(mut frame, 2u64, 1u64, top)
-        let mid = build_search_mid(app, cols)
-        push_line_at(mut frame, 3u64, 1u64, mid)
-        let bot = build_search_bottom(app, cols)
-        push_line_at(mut frame, 4u64, 1u64, bot)
+fn draw_full(mut frame: std.bytes.Bytes, app: App, cols: u64, rows: u64) needs { std.sys.Clock, std.os.Libc, std.sys.Fs } {
+    let show_right: bool = right_panel_enabled(app)
+    let rw: u64 = if show_right { right_panel_width(app, cols) } else { 0u64 }
+    let lw: u64 = if show_right { cols - rw } else { cols }
+    let has_tabs: bool = app.tries_dirs.len() > 1u64
+    let main_top: u64 = 1u64
+    let main_bottom: u64 = if has_tabs { rows - 2u64 } else { rows - 1u64 }
+    let fold_top: u64 = main_top + 3u64
+    let list_top: u64 = fold_top + 1u64
+    let list_rows: u64 = if main_bottom > list_top { main_bottom - list_top } else { 0u64 }
+    let total: u64 = app.filtered.len() + (if app.show_new_option { 1u64 } else { 0u64 })
+    let selected: u64 = if app.selected_index >= total && total > 0u64 { total - 1u64 } else { app.selected_index }
+    let window_start: u64 = if list_rows == 0u64 || total <= list_rows {
+        0u64
     } else {
-        let mid = build_search_inline(app, cols)
-        push_line_at(mut frame, 2u64, 1u64, mid)
+        let a: u64 = if selected >= list_rows - 1u64 { selected - (list_rows - 1u64) } else { 0u64 }
+        let maxs: u64 = total - list_rows
+        if a < maxs { a } else { maxs }
     }
-    let main_top = 1u64 + search_h + 1u64
-    let main_bottom = rows - 2u64
-    let list_rows = main_bottom - main_top - 3u64
-    let scroll: u64 = if app.selected_index >= list_rows { app.selected_index - list_rows + 1u64 } else { 0u64 }
-    let show_right = right_panel_enabled(app, cols)
-    let rw = if show_right { right_panel_width(app, cols) } else { 0u64 }
-    let lw = if show_right { cols - rw - 1u64 } else { cols }
-    let y = main_top
-    while y <= main_bottom {
-        let left = build_left_row(app, lw, y, main_top, main_bottom, scroll, list_rows)
-        frame_at(mut frame, y, 1u64)
-        frame.push_bytes(left.buf.view_of())
-        if show_right {
-            frame.push_str("\u{1b}[0m")
-            frame.push_byte(32u8)
-            let right = build_right_row(app, rw, y, main_top, main_bottom)
-            frame.push_bytes(right.buf.view_of())
+    let total_h: u64 = if main_bottom >= main_top { main_bottom - main_top + 1u64 } else { 0u64 }
+    let inner_rw: u64 = if rw > 4u64 { rw - 4u64 } else { 0u64 }
+    let legend_h: u64 = 0u64
+    let preview_h: u64 = 0u64
+    let disk_h: u64 = 0u64
+    if show_right {
+        let legend_req: u64 = if legend_on(app) {
+            let lines: u64 = legend_line_count(app, inner_rw)
+            let h0: u64 = lines + 2u64
+            if h0 < 3u64 { 3u64 } else { h0 }
+        } else { 0u64 }
+        if show_disk_on(app) {
+            disk_h = if total_h >= 3u64 { 3u64 } else { total_h }
+            let rem: u64 = total_h - disk_h
+            if preview_on(app) && legend_on(app) {
+                if rem > legend_req + 1u64 {
+                    legend_h = legend_req
+                    preview_h = rem - legend_h
+                } else if rem > 1u64 {
+                    preview_h = rem - 1u64
+                    legend_h = 1u64
+                }
+            } else if preview_on(app) {
+                preview_h = rem
+            } else if legend_on(app) {
+                legend_h = rem
+            }
+        } else if preview_on(app) && legend_on(app) {
+            if total_h > legend_req {
+                legend_h = legend_req
+                preview_h = total_h - legend_h
+            } else {
+                legend_h = total_h
+            }
+        } else if preview_on(app) {
+            preview_h = total_h
+        } else if legend_on(app) {
+            legend_h = total_h
         }
-        frame.push_str("\u{1b}[0m")
+    }
+    let preview_entries: Vec<PreviewEntry> = if show_right && preview_h > 0u64 {
+        load_preview(app)
+    } else {
+        std.Vec.new()
+    }
+    let y: u64 = main_top
+    while y <= main_bottom {
+        let left: Line = if y == main_top {
+            build_search_top(app, lw)
+        } else if y == main_top + 1u64 {
+            build_search_mid(app, lw)
+        } else if y == main_top + 2u64 {
+            build_search_bottom(app, lw)
+        } else if y == fold_top {
+            build_folders_top(app, lw)
+        } else if y == main_bottom {
+            build_folders_bottom(app, lw)
+        } else {
+            build_folders_row(app, lw, y - list_top, list_rows, window_start)
+        }
+        push_line_at(mut frame, y, 1u64, left)
+        if show_right {
+            let rel: u64 = y - main_top
+            if rel < disk_h {
+                let right = build_disk_row(app, rw, rel, disk_h)
+                push_line_at(mut frame, y, 1u64 + lw, right)
+            } else if rel < disk_h + preview_h {
+                let right = build_preview_row(app, rw, rel - disk_h, preview_h, preview_entries)
+                push_line_at(mut frame, y, 1u64 + lw, right)
+            } else if legend_h > 0u64 && legend_on(app) {
+                let right = build_legend_row(app, rw, rel - disk_h - preview_h, legend_h)
+                push_line_at(mut frame, y, 1u64 + lw, right)
+            } else {
+                let blank = line_new(rw, canvas_bg(app))
+                blank.pad()
+                push_line_at(mut frame, y, 1u64 + lw, blank)
+            }
+        }
         y = y + 1u64
     }
-    let status = build_status(app, cols)
-    push_line_at(mut frame, rows - 1u64, 1u64, status)
+    if has_tabs {
+        let tabs = build_tabs(app, cols)
+        push_line_at(mut frame, rows - 1u64, 1u64, tabs)
+    }
     let footer = build_footer(app, cols)
     push_line_at(mut frame, rows, 1u64, footer)
 }
-
 fn popup_rect(cols: u64, rows: u64, want_w: u64, want_h: u64) -> (u64, u64, u64, u64) {
     let w = if cols > 6u64 { min_u64(cols - 4u64, want_w) } else { cols }
     if w < 4u64 && cols >= 4u64 { w = 4u64 }
@@ -1532,7 +1714,7 @@ fn draw_theme_popup(mut frame: std.bytes.Bytes, app: App, cols: u64, rows: u64) 
     }
 }
 
-fn App.draw(mut app: App, mut host: terminal.Host) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Clock } {
+fn App.draw(mut app: App, mut host: terminal.Host) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Clock, std.sys.Fs } {
     let ws = host.size()
     if ws.ws_col > 0u16 { app.cols = ws.ws_col.to_u32() }
     if ws.ws_row > 0u16 { app.rows = ws.ws_row.to_u32() }
