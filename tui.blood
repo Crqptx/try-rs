@@ -2,6 +2,7 @@ namespace try_rs.tui
 
 pub struct Entry {
     pub name: str,
+    pub name_lower: str,
     pub display: str,
     pub modified_ns: u64,
     pub created_ns: u64,
@@ -26,7 +27,6 @@ pub struct TuiResult {
     pub name: str,
     pub open_editor: bool,
     pub tab: u64,
-    pub theme_name: str,
 }
 
 pub struct App {
@@ -62,16 +62,17 @@ pub struct App {
     pub wants_editor: bool,
     pub right_panel_visible: bool,
     pub move_target: u64,
-    pub pending_theme: try_rs.themes.Theme,
     pub cols: u32,
     pub rows: u32,
     pub folder_size_mb: u64,
     pub free_space: Option<u64>,
+    pub inline_height: Option<i64>,
 }
 
 fn empty_entry() -> Entry {
     Entry {
         name: "",
+        name_lower: "",
         display: "",
         modified_ns: 0u64,
         created_ns: 0u64,
@@ -132,11 +133,11 @@ pub fn new_app(cfg: try_rs.config.AppConfig) -> App {
         wants_editor: false,
         right_panel_visible: right_visible,
         move_target: 0u64,
-        pending_theme: try_rs.themes.default_theme(),
         cols: 80u32,
         rows: 24u32,
         folder_size_mb: 0u64,
         free_space: Option.None {},
+        inline_height: cfg.inline_height,
     }
 }
 
@@ -184,6 +185,7 @@ fn App.load_entries(mut app: App) needs { std.sys.Fs, std.sys.Process, std.sys.E
             if created == 0u64 { created = modified }
             let e = empty_entry()
             e.name = name.clone()
+            e.name_lower = try_rs.utils.to_ascii_lower(name.clone())
             e.modified_ns = modified
             e.created_ns = created
             e.display = match try_rs.utils.extract_prefix_date_with_format(name.clone(), app.date_prefix_format) {
@@ -209,7 +211,7 @@ fn App.load_entries(mut app: App) needs { std.sys.Fs, std.sys.Process, std.sys.E
             }
             if git_is_file {
                 e.is_worktree = true
-                e.is_worktree_locked = false
+                e.is_worktree_locked = worktree_is_locked(full.clone())
             }
             let full_l: str = try_rs.utils.to_ascii_lower(full.clone())
             e.is_current = cwd_l.len() >= full_l.len()
@@ -221,64 +223,28 @@ fn App.load_entries(mut app: App) needs { std.sys.Fs, std.sys.Process, std.sys.E
         }
     }
     // Most recently modified first, matching the original TUI.
-    let si = 1u64
-    while si < app.all_entries.len() {
-        let cur = app.all_entries[si].clone()
-        let sj = si
-        while sj > 0u64 && app.all_entries[sj - 1u64].modified_ns < cur.modified_ns {
-            app.all_entries[sj] = app.all_entries[sj - 1u64].clone()
-            sj = sj - 1u64
-        }
-        app.all_entries[sj] = cur
-        si = si + 1u64
-    }
+    app.all_entries.sort_by { (a: Entry, b: Entry) -> std.Ordering => b.modified_ns.cmp(a.modified_ns) }
     app.update_search()
     if app.show_disk ?? true {
         app.free_space = try_rs.utils.free_space_mb(app.base_path.clone())
     }
 }
 
-fn fuzzy_match(hay: str, needle: str) -> (i64, Vec<u64>) {
-    let hits: Vec<u64> = std.Vec.new()
-    let h = try_rs.utils.to_ascii_lower(hay)
-    let n = try_rs.utils.to_ascii_lower(needle)
-    if n.len() == 0u64 { return (1i64, hits) }
-    if h.len() == 0u64 || n.len() > h.len() { return (-1i64, hits) }
-    let hb: [u8] = h
-    let nb: [u8] = n
-    let hi: u64 = 0u64
-    let ni: u64 = 0u64
-    let last: u64 = 0u64
-    let score: i64 = 1000i64
-    let first: bool = true
-    while ni < nb.len() {
-        let want: u8 = nb[ni]
-        let found: bool = false
-        while hi < hb.len() {
-            if hb[hi] == want {
-                if first {
-                    score = score - (hi.to_i64() * 2i64)
-                    first = false
-                } else {
-                    let gap: u64 = hi - last
-                    if gap > 1u64 { score = score - (gap.to_i64() * 3i64) }
-                }
-                last = hi
-                hits.push(hi)
-                hi = hi + 1u64
-                found = true
-                break
-            }
-            hi = hi + 1u64
-        }
-        if !found {
-            hits.clear()
-            return (-1i64, hits)
-        }
-        ni = ni + 1u64
+fn worktree_is_locked(full_path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let git_text: str = match try_rs.utils.read_text(try_rs.utils.join_path(full_path.clone(), ".git")) {
+        Option.Some { value } => value,
+        Option.None {} => return false,
     }
-    if score <= 0i64 { score = 1i64 }
-    (score, hits)
+    let gitdir: str = std.text.trim(git_text.clone())
+    if !gitdir.starts_with("gitdir:") { return false }
+    let target: str = std.text.trim(gitdir[7u64..gitdir.len()].clone())
+    if target.len() == 0u64 { return false }
+    let locked_path: str = if target.starts_with("/") || target.starts_with("\\") || (target.len() >= 2u64 && target[1u64..2u64] == ":") {
+        try_rs.utils.join_path(target, "locked")
+    } else {
+        try_rs.utils.join_path(try_rs.utils.join_path(full_path.clone(), target), "locked")
+    }
+    try_rs.utils.path_exists(locked_path)
 }
 
 fn has_exact_match(app: App) -> bool {
@@ -297,8 +263,12 @@ fn App.update_search(mut app: App) {
             app.filtered.push(app.all_entries[i].clone())
         }
     } else {
+        let needle_lower: str = try_rs.utils.to_ascii_lower(app.query.clone())
+        let nb: [u8] = needle_lower
         for i in 0..app.all_entries.len() {
-            let (score, hits) = fuzzy_match(app.all_entries[i].name.clone(), app.query.clone())
+            let entry_lower: str = app.all_entries[i].name_lower.clone()
+            let hb: [u8] = entry_lower
+            let (score, hits) = try_rs.utils.fuzzy_match_lowered(hb, nb)
             if score >= 0i64 {
                 let e = app.all_entries[i].clone()
                 e.score = score
@@ -306,17 +276,7 @@ fn App.update_search(mut app: App) {
                 app.filtered.push(e)
             }
         }
-        let si = 1u64
-        while si < app.filtered.len() {
-            let cur = app.filtered[si].clone()
-            let sj = si
-            while sj > 0u64 && app.filtered[sj - 1u64].score < cur.score {
-                app.filtered[sj] = app.filtered[sj - 1u64].clone()
-                sj = sj - 1u64
-            }
-            app.filtered[sj] = cur
-            si = si + 1u64
-        }
+        app.filtered.sort_by { (a: Entry, b: Entry) -> std.Ordering => b.score.cmp(a.score) }
     }
     app.show_new_option = app.query.len() > 0u64 && !has_exact_match(app)
     app.selected_index = 0u64
@@ -403,10 +363,29 @@ fn App.rename_selected(mut app: App) needs { std.sys.Fs, std.sys.Process, std.sy
             }
             if try_rs.utils.eq_ignore_case(old_name.clone(), new_name.clone()) && old_name != new_name {
                 let tmp = try_rs.utils.join_path(app.base_path.clone(), ".try-rs-rename-tmp")
-                try_rs.utils.rename_path(old_path.clone(), tmp.clone())
-                try_rs.utils.rename_path(tmp, new_path.clone())
+                let attempt: u64 = 1u64
+                while try_rs.utils.path_exists(tmp.clone()) && attempt < 100u64 {
+                    tmp = try_rs.utils.join_path(app.base_path.clone(), ".try-rs-rename-tmp-${attempt}")
+                    attempt = attempt + 1u64
+                }
+                if try_rs.utils.path_exists(tmp.clone()) {
+                    app.status_message = Option.Some { value: "Error: temporary rename path already exists" }
+                    return
+                }
+                if !try_rs.utils.try_rename_path(old_path.clone(), tmp.clone()) {
+                    app.status_message = Option.Some { value: "Error renaming '${old_name}'" }
+                    return
+                }
+                if !try_rs.utils.try_rename_path(tmp.clone(), new_path.clone()) {
+                    let _rollback: bool = try_rs.utils.try_rename_path(tmp.clone(), old_path.clone())
+                    app.status_message = Option.Some { value: "Error renaming '${old_name}'" }
+                    return
+                }
             } else {
-                try_rs.utils.rename_path(old_path.clone(), new_path.clone())
+                if !try_rs.utils.try_rename_path(old_path.clone(), new_path.clone()) {
+                    app.status_message = Option.Some { value: "Error renaming '${old_name}' -> '${new_name}'" }
+                    return
+                }
             }
             app.status_message = Option.Some { value: "Renamed '${old_name}' -> '${new_name}'" }
             app.load_entries()
@@ -438,7 +417,10 @@ fn App.move_selected(mut app: App) needs { std.sys.Fs, std.sys.Process, std.sys.
                 app.status_message = Option.Some { value: "Folder already exists in target" }
                 return
             }
-            try_rs.utils.rename_path(src.clone(), dst.clone())
+            if !try_rs.utils.try_rename_path(src.clone(), dst.clone()) {
+                app.status_message = Option.Some { value: "Error moving folder" }
+                return
+            }
             if try_rs.utils.path_exists(dst.clone()) {
                 let dest_dir = app.tries_dirs[target_idx].clone()
                 app.status_message = Option.Some { value: "Moved ${name} to ${dest_dir}" }
@@ -466,6 +448,7 @@ fn App.save_theme(mut app: App) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
         show_legend: app.show_legend,
         show_right_panel: Option.Some { value: app.right_panel_visible },
         right_panel_width: app.right_panel_width,
+        inline_height: app.inline_height,
     }
     let theme_name = app.theme.name.clone()
     try_rs.config.save_app_config(cfg, theme_name)
@@ -1627,7 +1610,7 @@ fn draw_about_popup(mut frame: std.bytes.Bytes, app: App, cols: u64, rows: u64) 
             } else if inner == 3u64 {
                 l.text("A fast temporary-project picker for the shell.", app.theme.popup_text)
             } else if inner == 4u64 {
-                l.text("Ported to Blood  ·  Version 0.1.0", app.theme.helpers_colors)
+                l.text("Ported to Blood  ·  Version 1.7.20", app.theme.helpers_colors)
             } else if inner == 6u64 {
                 l.text("Esc / Enter / q to close", app.theme.helpers_colors)
             }
@@ -1966,14 +1949,20 @@ fn App.handle_key(mut app: App, code: u32, mods: u8) needs { std.sys.Fs, std.sys
 }
 
 pub fn run_app(cfg: try_rs.config.AppConfig) -> TuiResult needs { std.mem.Arena, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let inline_rows: u16 = match cfg.inline_height {
+        Option.Some { value } => {
+            if value < 1i64 { 1u16 } else if value > 200i64 { 200u16 } else { value.to_u64().to_u16() }
+        }
+        Option.None {} => 0u16,
+    }
     let app = new_app(cfg)
     app.original_theme = app.theme.clone()
     app.load_entries()
-    let opts = terminal.HostOptions { mouse: false, kitty: false, probes: false, inline: 0u16 }
+    let opts = terminal.HostOptions { mouse: false, kitty: false, probes: false, inline: inline_rows }
     let host = terminal.host_open_fds(0i32, 2i32, opts)
     if !terminal.Host.is_tty(host) {
         terminal.Host.close(move host)
-        return TuiResult { kind: 0u64, name: "", open_editor: false, tab: app.active_tab, theme_name: app.theme.name.clone() }
+        return TuiResult { kind: 0u64, name: "", open_editor: false, tab: app.active_tab }
     }
     let stream = terminal.input_stream()
     let rx = std.bytes.Bytes.with_capacity(4096u64)
@@ -2036,6 +2025,5 @@ pub fn run_app(cfg: try_rs.config.AppConfig) -> TuiResult needs { std.mem.Arena,
         name: app.final_name.clone(),
         open_editor: app.wants_editor,
         tab: app.active_tab,
-        theme_name: app.theme.name.clone(),
     }
 }

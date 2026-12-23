@@ -574,14 +574,6 @@ pub fn all() -> Vec<Theme> {
     v
 }
 
-pub fn find(name: str) -> Theme {
-    let items = all()
-    for i in 0..items.len() {
-        if items[i].name == name { return items[i].clone() }
-    }
-    default_theme()
-}
-
 pub fn index_of(items: Vec<Theme>, name: str) -> u64 {
     for i in 0..items.len() {
         if items[i].name == name { return i }

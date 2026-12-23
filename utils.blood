@@ -112,11 +112,11 @@ pub fn dir_name(path: str) -> str {
 
 pub fn is_git_url(s: str) -> bool {
     let lower: str = to_ascii_lower(s)
-    std.text.starts_with(lower, "http://")
-        || std.text.starts_with(lower, "https://")
-        || std.text.starts_with(lower, "git@")
-        || std.text.starts_with(lower, "ssh://")
-        || std.text.ends_with(lower, ".git")
+    if std.text.starts_with(lower, "git@") || std.text.starts_with(lower, "ssh://") { return true }
+    if std.text.starts_with(lower, "http://") || std.text.starts_with(lower, "https://") {
+        return s.len() > 1u64 && std.text.contains(s, "/")
+    }
+    false
 }
 
 pub fn to_ascii_lower(s: str) -> str {
@@ -173,6 +173,74 @@ fn first_of(s: str, a: u8, b: u8) -> Option<u64> {
 
 pub fn eq_ignore_case(a: str, b: str) -> bool {
     std.text.eq_ignore_ascii_case(a, b)
+}
+
+pub fn contains_ignore_case(hay: str, needle: str) -> bool {
+    if needle.len() == 0u64 { return true }
+    let h = to_ascii_lower(hay)
+    let n = to_ascii_lower(needle)
+    if n.len() > h.len() { return false }
+    let hb: [u8] = h
+    let nb: [u8] = n
+    let start: u64 = 0u64
+    while start + nb.len() <= hb.len() {
+        let j: u64 = 0u64
+        while j < nb.len() && hb[start + j] == nb[j] { j = j + 1u64 }
+        if j == nb.len() { return true }
+        start = start + 1u64
+    }
+    false
+}
+
+/// Subsequence fuzzy match on already-lowercased bytes. Returns (score, hit
+/// indices); score < 0 means no match. Hits index into the byte string, which
+/// callers ensure is ASCII-lowercased (byte indices == char indices only for
+/// ASCII; non-ASCII names still match byte-wise, highlighting may drift).
+pub fn fuzzy_match_lowered(hb: [u8], nb: [u8]) -> (i64, Vec<u64>) {
+    let hits: Vec<u64> = std.Vec.new()
+    if nb.len() == 0u64 { return (1i64, hits) }
+    if hb.len() == 0u64 || nb.len() > hb.len() { return (-1i64, hits) }
+    let hi: u64 = 0u64
+    let ni: u64 = 0u64
+    let last: u64 = 0u64
+    let score: i64 = 1000i64
+    let first: bool = true
+    while ni < nb.len() {
+        let want: u8 = nb[ni]
+        let found: bool = false
+        while hi < hb.len() {
+            if hb[hi] == want {
+                if first {
+                    score = score - (hi.to_i64() * 2i64)
+                    first = false
+                } else {
+                    let gap: u64 = hi - last
+                    if gap > 1u64 { score = score - (gap.to_i64() * 3i64) }
+                }
+                last = hi
+                hits.push(hi)
+                hi = hi + 1u64
+                found = true
+                break
+            }
+            hi = hi + 1u64
+        }
+        if !found {
+            hits.clear()
+            return (-1i64, hits)
+        }
+        ni = ni + 1u64
+    }
+    if score <= 0i64 { score = 1i64 }
+    (score, hits)
+}
+
+pub fn fuzzy_match(hay: str, needle: str) -> (i64, Vec<u64>) {
+    let h = to_ascii_lower(hay)
+    let n = to_ascii_lower(needle)
+    let hb: [u8] = h
+    let nb: [u8] = n
+    fuzzy_match_lowered(hb, nb)
 }
 
 /// Parse GitHub PR URL -> (clone_url, number)
@@ -392,6 +460,36 @@ pub fn is_valid_folder_name(name: str) -> bool {
     true
 }
 
+/// Error message if `name` cannot be a single folder segment, else None.
+/// Invariant: a Some result implies join_path(base, name) stays under base
+/// (no separators, no "." / "..", no drive-relative "C:").
+pub fn folder_name_error(name: str) -> Option<str> {
+    if name.len() == 0u64 { return Option.Some { value: "empty folder name" } }
+    let b: [u8] = name
+    for i in 0..b.len() {
+        if b[i] == 0u8 { return Option.Some { value: "folder name contains NUL" } }
+    }
+    if !is_valid_folder_name(name) {
+        return Option.Some { value: "folder name must not contain path separators, be \".\" or \"..\", or start with a drive letter" }
+    }
+    Option.None {}
+}
+
+/// git check-ref-format rules (subset): rejects "..", leading/trailing "/",
+/// "//", "@{", control chars, space, ~ ^ : ? * [ \, trailing ".lock".
+pub fn is_safe_branch_name(name: str) -> bool {
+    if name.len() == 0u64 || name == "." || name == ".." { return false }
+    let b: [u8] = name
+    for i in 0..b.len() {
+        let c: u8 = b[i]
+        if c < 32u8 || c == 127u8 || c == 126u8 || c == 94u8 || c == 58u8 || c == 63u8 || c == 42u8 || c == 91u8 || c == 92u8 || c == 32u8 { return false }
+    }
+    if name.starts_with("/") || name.ends_with("/") { return false }
+    if name.contains("..") || name.contains("//") || name.contains("@{") { return false }
+    if name.ends_with(".lock") { return false }
+    true
+}
+
 pub fn path_exists(path: str) -> bool needs { std.os.Libc } {
     try { std.os.exists(path)? } catch { std.os.Errno { .. } => false }
 }
@@ -403,51 +501,36 @@ pub fn read_text(path: str) -> Option<str> needs { std.sys.Fs, std.os.Libc } {
     Option.Some { value: txt }
 }
 
+pub fn try_write_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.write_text(path, text)?; true } catch { std.sys.IoError { .. } => false }
+}
+
 pub fn write_text(path: str, text: str) needs { std.sys.Fs } {
-    let _ok: bool = try { std.sys.write_text(path, text)?; true } catch { std.sys.IoError { .. } => false }
+    let _ok: bool = try_write_text(path, text)
 }
 
-pub fn list_names(path: str) -> Vec<str> needs { std.os.Libc } {
-    let out: Vec<str> = std.Vec.new()
-    let listing = try { std.os.list_dir(path)? } catch { std.os.Errno { .. } => return out }
-    for i in 0..listing.len() {
-        let e = listing[i]
-        if e.kind is std.sys.FileKind.Dir {
-            out.push(e.name.clone())
-        }
-    }
-    out
-}
-
-pub fn list_dirs(path: str) -> Vec<(str, u64)> needs { std.os.Libc } {
-    let out: Vec<(str, u64)> = std.Vec.new()
-    let listing = try { std.os.list_dir(path)? } catch { std.os.Errno { .. } => return out }
-    for i in 0..listing.len() {
-        let e = listing[i]
-        if e.kind is std.sys.FileKind.Dir {
-            let full: str = join_path(path, e.name.clone())
-            let ts: u64 = try {
-                let st = std.os.lstat(full)?;
-                std.sys.stat_meta(st).modified.ns.to_u64()
-            } catch {
-                std.os.Errno { .. } => 0u64
-            }
-            out.push((e.name.clone(), ts))
-        }
-    }
-    out
+pub fn try_make_dir_all(path: str) -> bool needs { std.os.Libc } {
+    try { std.os.mkdir_all(path)?; true } catch { std.os.Errno { .. } => false }
 }
 
 pub fn make_dir_all(path: str) needs { std.os.Libc } {
-    let _ok: bool = try { std.os.mkdir_all(path)?; true } catch { std.os.Errno { .. } => false }
+    let _ok: bool = try_make_dir_all(path)
+}
+
+pub fn try_remove_all(path: str) -> bool needs { std.os.Libc } {
+    try { std.os.remove_all(path)?; true } catch { std.os.Errno { .. } => false }
 }
 
 pub fn remove_all(path: str) needs { std.os.Libc } {
-    let _ok: bool = try { std.os.remove_all(path)?; true } catch { std.os.Errno { .. } => false }
+    let _ok: bool = try_remove_all(path)
+}
+
+pub fn try_rename_path(from: str, to: str) -> bool needs { std.os.Libc } {
+    try { std.os.rename(from, to)?; true } catch { std.os.Errno { .. } => false }
 }
 
 pub fn rename_path(from: str, to: str) needs { std.os.Libc } {
-    let _ok: bool = try { std.os.rename(from, to)?; true } catch { std.os.Errno { .. } => false }
+    let _ok: bool = try_rename_path(from, to)
 }
 
 pub fn run_git(args: Vec<str>, cwd: str) -> (bool, str) needs { std.sys.Process, std.sys.Env } {
@@ -467,10 +550,6 @@ pub fn is_inside_git_repo(path: str) -> bool needs { std.sys.Process, std.sys.En
     args.push("--is-inside-work-tree")
     let (ok, _out) = run_git(args, path)
     ok
-}
-
-pub fn is_git_worktree(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
-    false
 }
 
 pub fn free_space_mb(path: str) -> Option<u64> needs { std.sys.Process, std.sys.Env } {
@@ -534,22 +613,42 @@ pub fn free_space_mb(path: str) -> Option<u64> needs { std.sys.Process, std.sys.
     Option.Some { value: kb / 1024u64 }
 }
 
+/// Total size in MiB of all regular files under `path`, recursively.
+/// Depth-capped at 32 and entry-capped so a pathological tries dir
+/// (deep node_modules) cannot hang the TUI disk panel.
+pub fn count_entries(path: str) -> u64 needs { std.os.Libc } {
+    let listing = try { std.os.list_dir(path)? } catch { std.os.Errno { .. } => return 0u64 }
+    let n: u64 = 0u64
+    for i in 0..listing.len() {
+        if listing[i].kind is std.sys.FileKind.Dir { n = n + 1u64 }
+    }
+    n
+}
+
 pub fn folder_size_mb(path: str) -> u64 needs { std.os.Libc } {
-    let stack: Vec<str> = std.Vec.new()
-    stack.push(path.clone())
+    let dirs: Vec<str> = std.Vec.new()
+    let depths: Vec<u64> = std.Vec.new()
+    dirs.push(path.clone())
+    depths.push(0u64)
     let total: u64 = 0u64
-    loop {
-        if stack.len() == 0u64 { break }
-        let dir: str = stack.pop() ?? ""
-        let listing = try { std.os.list_dir(dir)? } catch { std.os.Errno { .. } => continue }
+    let visited: u64 = 0u64
+    while dirs.len() > 0u64 {
+        let dir: str = dirs.pop() ?? ""
+        let depth: u64 = depths.pop() ?? 0u64
+        visited = visited + 1u64
+        if visited > 20000u64 { break }
+        let listing = try { std.os.list_dir(dir.clone())? } catch { std.os.Errno { .. } => continue }
         for i in 0..listing.len() {
             let e = listing[i]
-            let full: str = join_path(dir, e.name.clone())
+            let full: str = join_path(dir.clone(), e.name.clone())
             if e.kind is std.sys.FileKind.Dir {
-                stack.push(full)
+                if depth < 32u64 {
+                    dirs.push(full)
+                    depths.push(depth + 1u64)
+                }
             } else if e.kind is std.sys.FileKind.File {
                 let sz: u64 = try {
-                    let st = std.os.lstat(full)?
+                    let st = std.os.lstat(full.clone())?
                     std.sys.stat_meta(st).len
                 } catch { std.os.Errno { .. } => 0u64 }
                 total = total + sz
@@ -557,26 +656,6 @@ pub fn folder_size_mb(path: str) -> u64 needs { std.os.Libc } {
         }
     }
     total / (1024u64 * 1024u64)
-}
-
-/// Extract icons by checking folder contents.
-pub fn is_rust_folder(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
-    path_exists(join_path(path, "Cargo.toml"))
-}
-pub fn is_git_folder(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
-    path_exists(join_path(path, ".git"))
-}
-pub fn is_node_folder(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
-    path_exists(join_path(path, "package.json"))
-}
-pub fn is_python_folder(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
-    path_exists(join_path(path, "pyproject.toml")) || path_exists(join_path(path, "requirements.txt"))
-}
-pub fn is_go_folder(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
-    path_exists(join_path(path, "go.mod"))
-}
-pub fn is_maven_folder(path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
-    path_exists(join_path(path, "pom.xml"))
 }
 
 pub fn quote_shell_path(path: str, shell: str) -> str {
@@ -592,9 +671,23 @@ pub fn quote_shell_path(path: str, shell: str) -> str {
         return out
     }
     if low == "nu" || low == "nu-shell" || low == "nushell" {
-        let out: str = "r##'"
+        // Raw string r<hashes>'...'<hashes>: pick more hashes than the
+        // longest '# run in path so the terminator cannot appear early.
+        let hashes: u64 = 2u64
+        let run: u64 = 0u64
+        let b: [u8] = path
+        for i in 0..b.len() {
+            if b[i] == 35u8 {
+                run = run + 1u64
+                if run + 1u64 > hashes { hashes = run + 1u64 }
+            } else { run = 0u64 }
+        }
+        let out: str = "r"
+        for i in 0..hashes { out.push("#") }
+        out.push("'")
         out.push(path)
-        out.push("'##")
+        out.push("'")
+        for i in 0..hashes { out.push("#") }
         return out
     }
     if low == "cmd" {
@@ -616,28 +709,4 @@ pub fn quote_shell_path(path: str, shell: str) -> str {
 pub fn env_opt(name: str) -> Option<str> needs { std.sys.Env } {
     let v: str = try { std.os.env(name)? } catch { std.NotFound { .. } => return Option.None {} }
     if v.len() > 0u64 { Option.Some { value: v } } else { Option.None {} }
-}
-
-pub fn detect_shell() -> Option<str> needs { std.sys.Env } {
-    let candidates: [str; 3] = ["SHELL", "TRY_RS_SHELL", "COMSPEC"]
-    for i in 0..3u64 {
-        let name: str = candidates[i]
-        match env_opt(name) {
-            Option.Some { value: val } => {
-                let low: str = to_ascii_lower(val)
-                if std.text.contains(low, "fish") { return Option.Some { value: "fish" } }
-                if std.text.contains(low, "zsh") { return Option.Some { value: "zsh" } }
-                if std.text.contains(low, "nu") { return Option.Some { value: "nu" } }
-                if std.text.contains(low, "powershell") || std.text.contains(low, "pwsh") {
-                    return Option.Some { value: "powershell" }
-                }
-                if std.text.contains(low, "cmd.exe") {
-                    return Option.Some { value: "powershell" }
-                }
-                if std.text.contains(low, "bash") { return Option.Some { value: "bash" } }
-            }
-            Option.None {} => {}
-        }
-    }
-    Option.Some { value: "powershell" }
 }

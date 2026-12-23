@@ -1,6 +1,6 @@
 Package {
     name: "try_rs"
-    version: "0.1.0"
+    version: "1.7.20"
     entry: "try_rs.main"
     ffi: Ffi {}
     deps: [

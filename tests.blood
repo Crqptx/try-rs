@@ -123,6 +123,316 @@ test "date prefix extraction" {
     }
 }
 
+fn lcg(mut state: u64) -> u64 {
+    state = state.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+    state >> 33u64
+}
+
+fn prop_str(mut state: u64, max_len: u64, alphabet: str) -> (str, u64) {
+    let n: u64 = (lcg(mut state) % (max_len + 1u64))
+    let ab: [u8] = alphabet
+    let out: str = ""
+    for i in 0..n {
+        let idx: u64 = lcg(mut state) % ab.len()
+        out.push(alphabet[idx..idx + 1u64].clone())
+    }
+    (out, state)
+}
+
+fn unquote_posix(q: str) -> (str, bool) {
+    // Inverse of quote_shell_path(_, "bash"): '...' with '\'' escapes.
+    let b: [u8] = q
+    if b.len() < 2u64 || b[0] != 39u8 || b[b.len() - 1u64] != 39u8 { return ("#BAD#", false) }
+    let out: str = ""
+    let i: u64 = 1u64
+    while i < b.len() - 1u64 {
+        if b[i] == 39u8 {
+            if i + 3u64 < b.len() && b[i + 1u64] == 92u8 && b[i + 2u64] == 39u8 && b[i + 3u64] == 39u8 {
+                out.push("'")
+                i = i + 4u64
+            } else { return ("#BAD#", false) }
+        } else {
+            out.push(q[i..i + 1u64].clone())
+            i = i + 1u64
+        }
+    }
+    (out, true)
+}
+
+fn unquote_powershell(q: str) -> (str, bool) {
+    let b: [u8] = q
+    if b.len() < 2u64 || b[0] != 39u8 || b[b.len() - 1u64] != 39u8 { return ("#BAD#", false) }
+    let out: str = ""
+    let i: u64 = 1u64
+    while i < b.len() - 1u64 {
+        if b[i] == 39u8 {
+            if i + 1u64 < b.len() && b[i + 1u64] == 39u8 {
+                out.push("'")
+                i = i + 2u64
+            } else { return ("#BAD#", false) }
+        } else {
+            out.push(q[i..i + 1u64].clone())
+            i = i + 1u64
+        }
+    }
+    (out, true)
+}
+
+fn unquote_nu(q: str) -> (str, bool) {
+    let b: [u8] = q
+    if b.len() < 5u64 || b[0] != 114u8 { return ("#BAD#", false) }
+    let hashes: u64 = 0u64
+    let i: u64 = 1u64
+    while i < b.len() && b[i] == 35u8 { hashes = hashes + 1u64; i = i + 1u64 }
+    if hashes < 1u64 || i >= b.len() || b[i] != 39u8 { return ("#BAD#", false) }
+    let open_len: u64 = 1u64 + hashes + 1u64
+    let close_len: u64 = 1u64 + hashes
+    if b.len() < open_len + close_len { return ("#BAD#", false) }
+    if b[b.len() - close_len] != 39u8 { return ("#BAD#", false) }
+    let j: u64 = 0u64
+    while j < hashes {
+        if b[b.len() - hashes + j] != 35u8 { return ("#BAD#", false) }
+        j = j + 1u64
+    }
+    (q[open_len..b.len() - close_len].clone(), true)
+}
+
+fn unquote_cmd(q: str) -> (str, bool) {
+    let b: [u8] = q
+    if b.len() < 2u64 || b[0] != 34u8 || b[b.len() - 1u64] != 34u8 { return ("#BAD#", false) }
+    (q[1u64..b.len() - 1u64].clone(), true)
+}
+
+fn is_sealed(q: str, shell: str) -> bool {
+    // Sealed = after removing the outer quoting, no unescaped delimiter
+    // text remains outside: checked by exact inverse round-trip.
+    if shell == "bash" || shell == "zsh" || shell == "fish" {
+        let (inner, ok) = unquote_posix(q)
+        ok && inner.len() >= 0u64
+    } else if shell == "powershell" || shell == "pwsh" {
+        let (_i, ok) = unquote_powershell(q)
+        ok
+    } else if shell == "nu" {
+        let (_i, ok) = unquote_nu(q)
+        ok
+    } else if shell == "cmd" {
+        let (_i, ok) = unquote_cmd(q)
+        ok
+    } else { false }
+}
+
+pub fn bench_fuzzy_filter(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0u64
+    let names: Vec<str> = std.Vec.new()
+    for i in 0..500u64 {
+        let s: str = "folder-${i}-experiment"
+        let lowered: str = try_rs.utils.to_ascii_lower(s.clone())
+        names.push(lowered)
+    }
+    let nb: [u8] = "fexp"
+    while b.step() {
+        for i in 0..names.len() {
+            let hb: [u8] = names[i].clone()
+            let (score, hits) = try_rs.utils.fuzzy_match_lowered(hb, nb)
+            acc = acc + (if score >= 0i64 { 1u64 } else { 0u64 }) + hits.len()
+        }
+    }
+    acc
+}
+
+pub fn bench_quote_and_join(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0u64
+    while b.step() {
+        for i in 0..100u64 {
+            let p = try_rs.utils.join_path("C:\\Users\\x\\work\\tries", "my folder ${i}")
+            let q = try_rs.utils.quote_shell_path(p.clone(), "bash")
+            acc = acc + q.len()
+        }
+    }
+    acc
+}
+
+test "prop quoting roundtrip sealed" (seed: u64) {
+    let state: u64 = seed.wrapping_mul(2862933555777941757u64).wrapping_add(1u64)
+    let alphabet = "abC /\\'\"#$%_-.=:;()[]{}<>|&*?~`$!x"
+    for trial in 0..200u64 {
+        let (path, st) = prop_str(mut state, 24u64, alphabet)
+        state = st
+        let shells: [str; 5] = ["bash", "powershell", "nu", "cmd", "zsh"]
+        for si in 0..5u64 {
+            let shell: str = shells[si]
+            let q = try_rs.utils.quote_shell_path(path.clone(), shell.clone())
+            assert is_sealed(q.clone(), shell.clone())
+            if shell == "bash" || shell == "zsh" {
+                let (back, ok) = unquote_posix(q.clone())
+                assert ok && back == path
+            } else if shell == "powershell" {
+                let (back, ok) = unquote_powershell(q.clone())
+                assert ok && back == path
+            } else if shell == "nu" {
+                let (back, ok) = unquote_nu(q.clone())
+                assert ok && back == path
+            } else if shell == "cmd" && !std.text.contains(path.clone(), "\"") {
+                let (back, ok) = unquote_cmd(q.clone())
+                assert ok && back == path
+            }
+        }
+        let _ = trial
+    }
+}
+
+test "prop folder name safety" (seed: u64) {
+    let state: u64 = seed.wrapping_mul(3202034522624059733u64).wrapping_add(7u64)
+    let alphabet = "ab/_\\.: C-19"
+    for trial in 0..300u64 {
+        let (name, st) = prop_str(mut state, 10u64, alphabet)
+        state = st
+        if try_rs.utils.is_valid_folder_name(name.clone()) {
+            match try_rs.utils.folder_name_error(name.clone()) {
+                Option.None {} => {}
+                Option.Some { value } => assert value.len() > 0u64
+            }
+            let joined = try_rs.utils.join_path("base", name.clone())
+            assert joined.starts_with("base")
+        } else {
+            match try_rs.utils.folder_name_error(name.clone()) {
+                Option.Some { value } => assert value.len() > 0u64
+                Option.None {} => assert name.len() == 0u64
+            }
+        }
+        if try_rs.utils.folder_name_error(name.clone()) is Option.None {} {
+            assert try_rs.utils.is_valid_folder_name(name.clone()) || name.len() == 0u64
+        }
+        let _ = trial
+    }
+    assert !try_rs.utils.is_valid_folder_name("../x")
+    assert !try_rs.utils.is_valid_folder_name("a/b")
+    assert !try_rs.utils.is_valid_folder_name("a\\b")
+    assert !try_rs.utils.is_valid_folder_name("..")
+    assert !try_rs.utils.is_valid_folder_name("C:evil")
+    assert try_rs.utils.is_valid_folder_name("my-folder_1")
+}
+
+test "prop git urls and pr parse" (seed: u64) {
+    let state: u64 = seed.wrapping_mul(3935559000370003845u64).wrapping_add(3u64)
+    let alphabet = "ab/.:-ghptsgit@"
+    for trial in 0..200u64 {
+        let (s, st) = prop_str(mut state, 28u64, alphabet)
+        state = st
+        match try_rs.utils.parse_github_pull_request_url(s.clone()) {
+            Option.Some { value } => {
+                let (clone_url, number) = value
+                assert number >= 1u64
+                assert clone_url.starts_with("https://github.com/")
+                assert clone_url.ends_with(".git")
+                assert try_rs.utils.is_git_url(clone_url.clone())
+                assert try_rs.utils.extract_repo_name(clone_url.clone()).len() > 0u64
+            }
+            Option.None {} => {}
+        }
+        let _ = trial
+    }
+    assert try_rs.utils.is_git_url("https://github.com/a/b.git")
+    assert try_rs.utils.is_git_url("git@github.com:a/b.git")
+    assert !try_rs.utils.is_git_url("foo.git")
+    assert !try_rs.utils.is_git_url("plain-name")
+    match try_rs.utils.parse_github_pull_request_url("https://github.com/o/r/pull/7") {
+        Option.Some { value } => assert value.1 == 7u64
+        Option.None {} => assert false
+    }
+    assert try_rs.utils.parse_github_pull_request_url("https://github.com/o/r/pull/0") is Option.None {}
+    assert try_rs.utils.parse_github_pull_request_url("https://github.com/o/r/pull/abc") is Option.None {}
+    assert try_rs.utils.parse_github_pull_request_url("https://example.com/o/r/pull/7") is Option.None {}
+}
+
+test "prop date prefix" (seed: u64) {
+    let state: u64 = seed.wrapping_mul(2685821657736338717u64).wrapping_add(11u64)
+    let fmt: Option<str> = Option.Some { value: "%Y-%m-%d" }
+    for trial in 0..200u64 {
+        let digs: u64 = lcg(mut state)
+        state = digs
+        let y: u64 = 2000u64 + (digs % 30u64)
+        let m: u64 = 1u64 + ((digs >> 8u64) % 12u64)
+        let d: u64 = 1u64 + ((digs >> 16u64) % 28u64)
+        let name = "${y}-${m}-${d}_idea"
+        let padded_m = if m < 10u64 { "0${m}" } else { "${m}" }
+        let padded_d = if d < 10u64 { "0${d}" } else { "${d}" }
+        let full = "${y}-${padded_m}-${padded_d}_idea"
+        match try_rs.utils.extract_prefix_date_with_format(full.clone(), fmt) {
+            Option.Some { value } => assert value == "idea"
+            Option.None {} => assert name.len() > 0u64
+        }
+        let _ = trial
+    }
+    match try_rs.utils.extract_prefix_date_with_format("2026-02-30_x", fmt) {
+        Option.Some { .. } => assert false
+        Option.None {} => {}
+    }
+    match try_rs.utils.extract_prefix_date_with_format("2026-13-01_x", fmt) {
+        Option.Some { .. } => assert false
+        Option.None {} => {}
+    }
+    match try_rs.utils.extract_prefix_date_with_format("2026-12-23_x", fmt) {
+        Option.Some { value } => assert value == "x"
+        Option.None {} => assert false
+    }
+}
+
+test "prop separators and branch safety" (seed: u64) {
+    let state: u64 = seed.wrapping_mul(2246822513751034219u64).wrapping_add(5u64)
+    let alphabet = "ab -_./\\x"
+    let seps: [str; 6] = [" ", "-", "_", ".", "bad", ""]
+    for trial in 0..200u64 {
+        let (s, st) = prop_str(mut state, 16u64, alphabet)
+        state = st
+        for si in 0..6u64 {
+            let sep: str = seps[si]
+            let norm = try_rs.utils.normalize_name_separator(sep.clone())
+            assert norm.len() == 1u64
+            let applied = try_rs.utils.apply_name_separator(s.clone(), norm.clone())
+            assert applied.len() <= s.len() + s.len()
+        }
+        let _ = trial
+    }
+    assert try_rs.utils.normalize_name_separator("") == "-"
+    assert try_rs.utils.normalize_name_separator(" ") == " "
+    assert try_rs.utils.is_safe_branch_name("feature/x")
+    assert !try_rs.utils.is_safe_branch_name("../x")
+    assert !try_rs.utils.is_safe_branch_name("a..b")
+    assert !try_rs.utils.is_safe_branch_name("a b")
+    assert !try_rs.utils.is_safe_branch_name("a.lock")
+    assert !try_rs.utils.is_safe_branch_name("")
+}
+
+test "prop toml config roundtrip" (seed: u64) {
+    let state: u64 = seed.wrapping_mul(1442695040888963407u64).wrapping_add(9u64)
+    let alphabet = "ab /._-x"
+    for trial in 0..100u64 {
+        let (s, st) = prop_str(mut state, 12u64, alphabet)
+        state = st
+        let text = "theme = \"${s}\"\nname_separator = \"_\"\ncustom_key = 42\n"
+        match try_rs.config.parse_config(text.clone()) {
+            Option.Some { value } => {
+                match value.theme.clone() {
+                    Option.Some { value: got } => assert got == s
+                    Option.None {} => assert false
+                }
+                assert value.name_separator is Option.Some { value: "_" }
+                assert value.unknown_lines.len() >= 1u64
+            }
+            Option.None {} => assert false
+        }
+        let _ = trial
+    }
+    match try_rs.config.parse_config("theme = \"Dracula\"\ncustom_key = 42\n") {
+        Option.Some { value } => {
+            assert value.unknown_lines.len() == 1u64
+            assert value.unknown_lines[0].contains("custom_key")
+        }
+        Option.None {} => assert false
+    }
+}
+
 test "config parsing" {
     let text = "tries_paths = [\"/tmp/a\", \"/tmp/b\"]\ntheme = \"Dracula\"\nname_separator = \"_\"\napply_date_prefix = true\n"
     match try_rs.config.parse_config(text) {

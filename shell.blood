@@ -181,9 +181,8 @@ fn quote_integration_path(path: str, shell: str) -> str {
     }
 }
 
-fn fish_picker_function(exe: str) -> str {
+fn fish_bin_setup(exe: str) -> str {
     let bin_setup = ""
-    let cmd = if exe.len() > 0u64 { "$$bin" } else { "try-rs" }
     if exe.len() > 0u64 {
         let q = quote_integration_path(exe, "fish")
         bin_setup.push("    set bin try-rs\n    if not command -q try-rs\n        if test -x ")
@@ -192,6 +191,12 @@ fn fish_picker_function(exe: str) -> str {
         bin_setup.push(q)
         bin_setup.push("\n        end\n    end\n")
     }
+    bin_setup
+}
+
+fn fish_picker_function(exe: str) -> str {
+    let bin_setup = fish_bin_setup(exe)
+    let cmd = if exe.len() > 0u64 { "$$bin" } else { "try-rs" }
     let tpl = r#"function try-rs-picker
 @@BIN@@    set picker_args --inline-picker
     if set -q TRY_RS_PICKER_HEIGHT
@@ -225,16 +230,8 @@ end
 }
 
 fn fish_wrapper(exe: str) -> str {
-    let bin_setup = ""
+    let bin_setup = fish_bin_setup(exe)
     let cmd = if exe.len() > 0u64 { "$$bin" } else { "try-rs" }
-    if exe.len() > 0u64 {
-        let q = quote_integration_path(exe, "fish")
-        bin_setup.push("    set bin try-rs\n    if not command -q try-rs\n        if test -x ")
-        bin_setup.push(q.clone())
-        bin_setup.push("\n            set bin ")
-        bin_setup.push(q)
-        bin_setup.push("\n        end\n    end\n")
-    }
     let tpl = r#"function try-rs
 @@BIN@@    for arg in $argv
         if string match -q -- '--help' $arg; or contains -- $arg -h --version -V --setup --setup-stdout --setup-clear --completions
@@ -280,8 +277,8 @@ fn posix_wrapper(shell_name: str, exe: str) -> str {
     if command -v cygpath >/dev/null 2>&1; then
         out_dir="$(cygpath -m "$out_dir")"
     fi
-    local out_file="$out_dir/try-rs.$$.${RANDOM:-0}"
-    rm -f "$out_file"
+    local out_file
+    out_file=$(mktemp "$out_dir/try-rs.XXXXXX" 2>/dev/null) || out_file="$out_dir/try-rs.$$.${RANDOM:-0}"
     TRY_RS_SHELL=@@SHELL@@ TRY_RS_OUTPUT_FILE="$out_file" command try-rs "$@"
     local command_status=$?
     local output=""
@@ -314,8 +311,8 @@ fn posix_wrapper(shell_name: str, exe: str) -> str {
     if command -v cygpath >/dev/null 2>&1; then
         out_dir="$(cygpath -m "$out_dir")"
     fi
-    local out_file="$out_dir/try-rs.$$.${RANDOM:-0}"
-    rm -f "$out_file"
+    local out_file
+    out_file=$(mktemp "$out_dir/try-rs.XXXXXX" 2>/dev/null) || out_file="$out_dir/try-rs.$$.${RANDOM:-0}"
     TRY_RS_SHELL=@@SHELL@@ TRY_RS_OUTPUT_FILE="$out_file" command "$bin" "$@"
     local command_status=$?
     local output=""
@@ -404,7 +401,13 @@ fn nu_wrapper() -> str {
     if ($out_file | path exists) { rm -f $out_file }
     if $command_status == 0 and ($output | is-not-empty) {
         if ($output | str starts-with "cd ") {
-            let path = ($output | str replace --regex '^cd ' '')
+            let rest = ($output | str replace --regex '^cd ' '')
+            let path = if ($rest | str starts-with 'r') and ($rest | str contains '#') {
+                let hashes = ($rest | str replace --regex '^r(#*)' '$1' | str length)
+                $rest | str substring (2 + $hashes)..(($rest | str length) - (1 + $hashes))
+            } else if ($rest | str starts-with "'") {
+                $rest | str substring 1..-2
+            } else { $rest }
             if ($path | path exists) { cd $path }
         } else { nu -c $output }
     }
@@ -604,20 +607,18 @@ fn quote_source(path: str, shell: str) -> str {
     quote_integration_path(path, shell)
 }
 
-fn write_integration(sh: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
-    let file_path = get_shell_integration_path(sh.clone())
-    let parent = try_rs.utils.dir_name(file_path.clone())
-    if parent.len() > 0u64 { try_rs.utils.make_dir_all(parent) }
-    try_rs.utils.write_text(file_path.clone(), get_shell_content(sh.clone()))
-    err("Integration written to ${file_path}\n")
-}
-
-pub fn setup_shell(shell_raw: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+pub fn setup_shell(shell_raw: str) -> bool needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
     let sh = normalize_shell(shell_raw)
     let file_path = get_shell_integration_path(sh.clone())
     let parent = try_rs.utils.dir_name(file_path.clone())
-    if parent.len() > 0u64 { try_rs.utils.make_dir_all(parent) }
-    try_rs.utils.write_text(file_path.clone(), get_shell_content(sh.clone()))
+    if parent.len() > 0u64 && !try_rs.utils.try_make_dir_all(parent.clone()) {
+        err("error: failed to create directory '${parent}'\n")
+        return false
+    }
+    if !try_rs.utils.try_write_text(file_path.clone(), get_shell_content(sh.clone())) {
+        err("error: failed to write shell integration to '${file_path}'\n")
+        return false
+    }
     let home: str = match home_dir() { Option.Some { value } => value, Option.None {} => "." }
     if sh == "bash" {
         let quoted = quote_source(file_path.clone(), "bash")
@@ -644,9 +645,12 @@ pub fn setup_shell(shell_raw: str) needs { std.sys.Env, std.sys.Fs, std.os.Libc 
     } else if sh == "fish" {
         let fish_cfg = try_rs.utils.join_path(try_rs.utils.join_path(try_rs.utils.join_path(home, ".config"), "fish"), "config.fish")
         err("Restart fish or run 'source ${file_path}'. Optional: add Ctrl+T binding to ${fish_cfg}\n")
+        return true
     } else {
-        err("Unsupported shell.\n")
+        err("Unsupported shell: ${shell_raw}\n")
+        return false
     }
+    true
 }
 
 fn home_dir() -> Option<str> needs { std.sys.Env } {

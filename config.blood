@@ -16,6 +16,8 @@ pub struct ConfigData {
     pub show_legend: Option<bool>,
     pub show_right_panel: Option<bool>,
     pub right_panel_width: Option<i64>,
+    pub inline_height: Option<i64>,
+    pub unknown_lines: Vec<str>,
 }
 
 pub fn empty_config() -> ConfigData {
@@ -33,6 +35,8 @@ pub fn empty_config() -> ConfigData {
         show_legend: Option.None {},
         show_right_panel: Option.None {},
         right_panel_width: Option.None {},
+        inline_height: Option.None {},
+        unknown_lines: std.Vec.new<str>(),
     }
 }
 
@@ -51,6 +55,7 @@ pub struct AppConfig {
     pub show_legend: Option<bool>,
     pub show_right_panel: Option<bool>,
     pub right_panel_width: Option<i64>,
+    pub inline_height: Option<i64>,
 }
 
 fn env_opt(name: str) -> Option<str> needs { std.sys.Env } {
@@ -124,6 +129,14 @@ fn val_int(v: toml.Value, key: str) -> Option<i64> {
     toml.Value.get_int(v, key)
 }
 
+fn is_known_config_key(key: str) -> bool {
+    key == "tries_paths" || key == "tries_path" || key == "theme" || key == "editor"
+        || key == "apply_date_prefix" || key == "date_prefix_format" || key == "name_separator"
+        || key == "transparent_background" || key == "show_disk" || key == "show_preview"
+        || key == "show_legend" || key == "show_right_panel" || key == "right_panel_width"
+        || key == "inline_height" || key == "active_tab"
+}
+
 pub fn parse_config(text: str) -> Option<ConfigData> {
     let root: toml.Value = try { toml.parse(text)? } catch { toml.Error { .. } => return Option.None {} }
     let cfg = empty_config()
@@ -155,6 +168,19 @@ pub fn parse_config(text: str) -> Option<ConfigData> {
     cfg.show_legend = val_bool(root, "show_legend")
     cfg.show_right_panel = val_bool(root, "show_right_panel")
     cfg.right_panel_width = val_int(root, "right_panel_width")
+    cfg.inline_height = val_int(root, "inline_height")
+    for line in text.lines() {
+        let t: str = std.text.trim(line.clone())
+        if t.len() == 0u64 || t.starts_with("#") { continue }
+        let keep: bool = true
+        if t.starts_with("[") {
+            keep = true
+        } else if t.contains("=") {
+            let key: str = std.text.trim(t[0..t.find("=") ?? t.len()].clone())
+            if is_known_config_key(key) { keep = false }
+        }
+        if keep { cfg.unknown_lines.push(line.clone()) }
+    }
     Option.Some { value: cfg }
 }
 
@@ -218,56 +244,51 @@ pub fn load_configuration() -> AppConfig needs { std.sys.Env, std.sys.Fs, std.os
         Option.None {} => env_opt("EDITOR"),
     }
     let config_path: Option<str> = find_config_path()
-    let cfg_paths: Vec<str> = std.Vec.new()
-    let found: Option<ConfigData> = match config_path {
-        Option.Some { value: p } => load_file_config(p),
-        Option.None {} => Option.None {},
-    }
-    match found {
-        Option.Some { value: cfg } => {
-            match cfg.tries_paths {
-                Option.Some { value: list } => { for i in 0..list.len() { cfg_paths.push(list[i].clone()) } }
-                Option.None {} => {
-                    match cfg.tries_path {
-                        Option.Some { value: s } => {
-                            let list: Vec<str> = split_csv(s)
-                            for i in 0..list.len() { cfg_paths.push(list[i].clone()) }
-                        }
-                        Option.None {} => {}
-                    }
-                }
-            }
-            if cfg_paths.len() > 0u64 && !try_specified {
-                final_paths.clear()
-                for i in 0..cfg_paths.len() { final_paths.push(try_rs.utils.expand_path(cfg_paths[i].clone())) }
-            }
-            match editor_cmd {
-                Option.None {} => { editor_cmd = cfg.editor.clone() }
-                Option.Some { .. } => {}
-            }
-            match cfg.theme {
-                Option.Some { value: n } => {
-                    let all = try_rs.themes.all()
-                    for i in 0..all.len() {
-                        if all[i].name == n {
-                            theme = all[i].clone()
-                            break
-                        }
-                    }
-                }
-                Option.None {} => {}
-            }
-            cfg
-        }
-        Option.None {} => empty_config(),
-    }
-    // Need the loaded config fields outside the match above; re-load once for simple control flow.
     let merged: ConfigData = match config_path {
-        Option.Some { value: p } => match load_file_config(p) {
+        Option.Some { value: p } => match load_file_config(p.clone()) {
             Option.Some { value: c } => c,
             Option.None {} => empty_config(),
         },
         Option.None {} => empty_config(),
+    }
+    match merged.tries_paths.clone() {
+        Option.Some { value: list } => {
+            if !try_specified {
+                final_paths.clear()
+                for i in 0..list.len() {
+                    let p: str = std.text.trim(list[i].clone())
+                    if p.len() > 0u64 { final_paths.push(try_rs.utils.expand_path(p)) }
+                }
+            }
+        }
+        Option.None {} => {
+            match merged.tries_path.clone() {
+                Option.Some { value: s } => {
+                    if !try_specified {
+                        final_paths.clear()
+                        let list: Vec<str> = split_csv(s)
+                        for i in 0..list.len() { final_paths.push(list[i].clone()) }
+                    }
+                }
+                Option.None {} => {}
+            }
+        }
+    }
+    match editor_cmd {
+        Option.None {} => { editor_cmd = merged.editor.clone() }
+        Option.Some { .. } => {}
+    }
+    match merged.theme.clone() {
+        Option.Some { value: n } => {
+            let all = try_rs.themes.all()
+            for i in 0..all.len() {
+                if try_rs.utils.eq_ignore_case(all[i].name.clone(), n.clone()) {
+                    theme = all[i].clone()
+                    break
+                }
+            }
+        }
+        Option.None {} => {}
     }
     if final_paths.len() == 0u64 { final_paths.push(default_path) }
     let deduped: Vec<str> = dedupe(final_paths)
@@ -289,7 +310,14 @@ pub fn load_configuration() -> AppConfig needs { std.sys.Env, std.sys.Fs, std.os
         show_legend: merged.show_legend,
         show_right_panel: merged.show_right_panel,
         right_panel_width: merged.right_panel_width,
+        inline_height: merged.inline_height,
     }
+}
+
+fn hex_digit(n: u64) -> str {
+    let d: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    let s: str = d[n].clone()
+    s
 }
 
 fn escape_toml(s: str) -> str {
@@ -300,6 +328,13 @@ fn escape_toml(s: str) -> str {
         if c == 34u8 { out.push("\\\"") }
         else if c == 92u8 { out.push("\\\\") }
         else if c == 10u8 { out.push("\\n") }
+        else if c == 13u8 { out.push("\\r") }
+        else if c == 9u8 { out.push("\\t") }
+        else if c < 32u8 || c == 127u8 {
+            out.push("\\u00")
+            out.push(hex_digit((c >> 4u8).to_u64()))
+            out.push(hex_digit((c & 15u8).to_u64()))
+        }
         else { out.push(s[i..i + 1u64].clone()) }
     }
     out
@@ -359,6 +394,11 @@ pub fn save_config(path: str, cfg: ConfigData) needs { std.sys.Fs, std.os.Libc }
             t.push(line_str("tries_path", cfg.tries_path.clone()))
         }
     }
+    for i in 0..cfg.unknown_lines.len() {
+        let l: str = cfg.unknown_lines[i].clone()
+        t.push(l.clone())
+        if !l.ends_with("\n") { t.push("\n") }
+    }
     // Ensure parent exists.
     let parent: str = try_rs.utils.dir_name(path)
     if parent.len() > 0u64 { try_rs.utils.make_dir_all(parent) }
@@ -383,5 +423,15 @@ pub fn save_app_config(app: AppConfig, theme_name: str) needs { std.sys.Env, std
     cfg.show_legend = app.show_legend
     cfg.show_right_panel = app.show_right_panel
     cfg.right_panel_width = app.right_panel_width
+    cfg.inline_height = app.inline_height
+    match try_rs.utils.read_text(path.clone()) {
+        Option.Some { value: text } => {
+            match parse_config(text) {
+                Option.Some { value: old } => { cfg.unknown_lines = old.unknown_lines }
+                Option.None {} => {}
+            }
+        }
+        Option.None {} => {}
+    }
     save_config(path, cfg)
 }

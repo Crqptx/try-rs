@@ -48,12 +48,17 @@ fn print_cd_or_editor(path: str, open_editor: bool, editor: Option<str>) needs {
         }
     }
     if low == "nu" {
-        emit_shell_output("cd ${path}\n")
+        emit_shell_output("cd ${shell_path(path.clone())}\n")
     } else if low == "powershell" || low == "pwsh" {
         emit_shell_output("Set-Location -LiteralPath ${shell_path(path)}\n")
     } else {
         emit_shell_output("cd ${shell_path(path)}\n")
     }
+}
+
+fn branch_folder_name(branch_name: str, sep: str) -> str {
+    let spaced: str = branch_name.replace("/", " ").replace("\\", " ")
+    try_rs.utils.apply_name_separator(spaced, sep)
 }
 
 fn matching_folders(name: str, dir: str, date_format: Option<str>) -> Vec<(str, str)> needs { std.os.Libc } {
@@ -79,13 +84,8 @@ fn matching_folders(name: str, dir: str, date_format: Option<str>) -> Vec<(str, 
     result
 }
 
-fn create_new_folder(name: str, tries_dir: str, cfg: try_rs.config.AppConfig, open_editor: bool) needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Env } {
-    let sep = try_rs.utils.normalize_name_separator(match cfg.name_separator {
-        Option.Some { value } => value,
-        Option.None {} => try_rs.utils.DEFAULT_NAME_SEPARATOR.clone(),
-    })
-    let new_name = try_rs.utils.apply_name_separator(name, sep)
-    let final_name = new_name.clone()
+fn dated_folder_name(base: str, sep: str, cfg: try_rs.config.AppConfig) -> str needs { std.sys.Clock } {
+    let final_name = base.clone()
     if cfg.apply_date_prefix is Option.Some { value: true } {
         let date_prefix = try_rs.utils.generate_prefix_date(cfg.date_prefix_format.clone())
         let prefix_sep = "${date_prefix}${sep}"
@@ -94,9 +94,39 @@ fn create_new_folder(name: str, tries_dir: str, cfg: try_rs.config.AppConfig, op
             final_name = try_rs.utils.prefix_with_date(final_name, cfg.date_prefix_format.clone(), sep)
         }
     }
+    final_name
+}
+
+fn create_new_folder(name: str, tries_dir: str, cfg: try_rs.config.AppConfig, open_editor: bool) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let sep = try_rs.utils.normalize_name_separator(match cfg.name_separator {
+        Option.Some { value } => value,
+        Option.None {} => try_rs.utils.DEFAULT_NAME_SEPARATOR.clone(),
+    })
+    let new_name = try_rs.utils.apply_name_separator(name, sep)
+    match try_rs.utils.folder_name_error(new_name.clone()) {
+        Option.Some { value: msg } => {
+            err("error: invalid folder name '${name}': ${msg}\n")
+            return false
+        }
+        Option.None {} => {}
+    }
+    let final_name = dated_folder_name(new_name, sep, cfg)
+    match try_rs.utils.folder_name_error(final_name.clone()) {
+        Option.Some { value: msg } => {
+            err("error: invalid folder name '${final_name}': ${msg}\n")
+            return false
+        }
+        Option.None {} => {}
+    }
     let path = try_rs.utils.join_path(tries_dir, final_name)
-    if !try_rs.utils.path_exists(path.clone()) { try_rs.utils.make_dir_all(path.clone()) }
-    print_cd_or_editor(path, open_editor, cfg.editor_cmd)
+    if !try_rs.utils.path_exists(path.clone()) {
+        if !try_rs.utils.try_make_dir_all(path.clone()) && !try_rs.utils.path_exists(path.clone()) {
+            err("error: failed to create folder '${path}'\n")
+            return false
+        }
+    }
+    print_cd_or_editor(path, open_editor, Option.None {})
+    true
 }
 
 fn clone_repo(url: str, destination: Option<str>, full_clone: bool, tries_dir: str, cfg: try_rs.config.AppConfig, open_editor: bool) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
@@ -121,10 +151,14 @@ fn clone_repo(url: str, destination: Option<str>, full_clone: bool, tries_dir: s
         Option.Some { value } => try_rs.utils.apply_name_separator(value, sep.clone()),
         Option.None {} => repo_name,
     }
-    let folder_name = base_name.clone()
-    if cfg.apply_date_prefix is Option.Some { value: true } {
-        folder_name = try_rs.utils.prefix_with_date(folder_name, cfg.date_prefix_format.clone(), sep)
+    match try_rs.utils.folder_name_error(base_name.clone()) {
+        Option.Some { value: msg } => {
+            err("error: invalid destination folder '${base_name}': ${msg}\n")
+            return false
+        }
+        Option.None {} => {}
     }
+    let folder_name = dated_folder_name(base_name, sep.clone(), cfg)
     let new_path = try_rs.utils.join_path(tries_dir, folder_name.clone())
     err("Cloning ${url} into ${folder_name}...\n")
     let args: Vec<str> = std.Vec.new()
@@ -156,6 +190,7 @@ fn clone_repo(url: str, destination: Option<str>, full_clone: bool, tries_dir: s
         let (fok, _l) = try_rs.utils.run_git(fargs, "")
         if !fok {
             err("Failed to fetch GitHub pull request\n")
+            try_rs.utils.remove_all(new_path.clone())
             return false
         }
         let cargs: Vec<str> = std.Vec.new()
@@ -167,6 +202,7 @@ fn clone_repo(url: str, destination: Option<str>, full_clone: bool, tries_dir: s
         let (cok, _l2) = try_rs.utils.run_git(cargs, "")
         if !cok {
             err("Failed to check out GitHub pull request\n")
+            try_rs.utils.remove_all(new_path.clone())
             return false
         }
     }
@@ -179,13 +215,21 @@ fn handle_worktree(branch_name: str, tries_dir: str, cfg: try_rs.config.AppConfi
         err("Error: Not inside a git repository.\nThe -w/--worktree option only works inside a git repository.\n")
         return 1u8
     }
+    if !try_rs.utils.is_safe_branch_name(branch_name.clone()) {
+        err("Error: invalid branch name '${branch_name}'\n")
+        return 2u8
+    }
     let sep = try_rs.utils.normalize_name_separator(match cfg.name_separator {
         Option.Some { value } => value,
         Option.None {} => try_rs.utils.DEFAULT_NAME_SEPARATOR.clone(),
     })
-    let folder_name = branch_name.clone()
-    if cfg.apply_date_prefix is Option.Some { value: true } {
-        folder_name = try_rs.utils.prefix_with_date(folder_name, cfg.date_prefix_format.clone(), sep)
+    let folder_name = dated_folder_name(branch_folder_name(branch_name, sep.clone()), sep.clone(), cfg)
+    match try_rs.utils.folder_name_error(folder_name.clone()) {
+        Option.Some { value: msg } => {
+            err("error: invalid worktree folder '${folder_name}': ${msg}\n")
+            return 2u8
+        }
+        Option.None {} => {}
     }
     let new_path = try_rs.utils.join_path(tries_dir, folder_name)
     if try_rs.utils.path_exists(new_path.clone()) {
@@ -224,7 +268,10 @@ fn value_of(arg: str, args: Vec<str>, i: u64) -> (str, u64) {
         return (v, i)
     }
     if i + 1u64 < args.len() {
-        return (args[i + 1u64].clone(), i + 1u64)
+        let next = args[i + 1u64].clone()
+        if !next.starts_with("-") || next.len() <= 1u64 {
+            return (next, i + 1u64)
+        }
     }
     ("", i)
 }
@@ -237,8 +284,8 @@ fn run_main() -> u8 needs { std.os.Libc, std.os.ExitCleanup, terminal.HostSys, s
     let completions: Option<str> = Option.None {}
     let full_clone = false
     let worktree: Option<str> = Option.None {}
-    let _inline_picker = false
-    let _inline_height: u16 = 18u16
+    let inline_picker = false
+    let inline_height: u16 = 18u16
     let cli_show_disk: Option<bool> = Option.None {}
     let cli_show_preview: Option<bool> = Option.None {}
     let cli_show_legend: Option<bool> = Option.None {}
@@ -298,7 +345,7 @@ fn run_main() -> u8 needs { std.os.Libc, std.os.ExitCleanup, terminal.HostSys, s
             worktree = Option.Some { value: v }
             i = ni
         } else if arg == "--inline-picker" {
-            _inline_picker = true
+            inline_picker = true
         } else if arg == "--inline-height" || arg.starts_with("--inline-height=") {
             let (v, ni) = value_of(arg, args, i)
             let h: u16 = try {
@@ -308,7 +355,7 @@ fn run_main() -> u8 needs { std.os.Libc, std.os.ExitCleanup, terminal.HostSys, s
                 std.Overflow { .. } => 18u16,
                 std.Malformed { .. } => 18u16,
             }
-            _inline_height = h
+            inline_height = h
             i = ni
         } else if arg == "--show-disk" { cli_show_disk = Option.Some { value: true } }
         else if arg == "--hide-disk" { cli_show_disk = Option.Some { value: false } }
@@ -335,7 +382,7 @@ fn run_main() -> u8 needs { std.os.Libc, std.os.ExitCleanup, terminal.HostSys, s
         return 0u8
     }
     if setup is Option.Some { value } {
-        try_rs.shell.setup_shell(value)
+        if !try_rs.shell.setup_shell(value) { return 1u8 }
         return 0u8
     }
     if setup_clear {
@@ -417,6 +464,7 @@ fn run_main() -> u8 needs { std.os.Libc, std.os.ExitCleanup, terminal.HostSys, s
     }
     if selection_kind == 0u64 {
         let app_cfg = cfg.clone()
+        app_cfg.inline_height = if inline_picker { Option.Some { value: inline_height.to_i64() } } else { cfg.inline_height }
         app_cfg.active_tab = active_tab
         app_cfg.show_disk = match cli_show_disk { Option.Some { value } => Option.Some { value }, Option.None {} => cfg.show_disk }
         app_cfg.show_preview = match cli_show_preview { Option.Some { value } => Option.Some { value }, Option.None {} => cfg.show_preview }
@@ -436,8 +484,7 @@ fn run_main() -> u8 needs { std.os.Libc, std.os.ExitCleanup, terminal.HostSys, s
         if try_rs.utils.is_git_url(selection_name.clone()) {
             if clone_repo(selection_name, destination, full_clone, selected_dir, cfg, open_editor) { 0u8 } else { 1u8 }
         } else {
-            create_new_folder(selection_name, selected_dir, cfg, open_editor)
-            0u8
+            if create_new_folder(selection_name, selected_dir, cfg, open_editor) { 0u8 } else { 1u8 }
         }
     } else {
         0u8
@@ -446,6 +493,7 @@ fn run_main() -> u8 needs { std.os.Libc, std.os.ExitCleanup, terminal.HostSys, s
 
 pub fn main() {
     provide { std.sys.Host, std.os.Libc, terminal.HostSys, std.os.ExitCleanup, std.mem.Arena } {
-        let _ = run_main()
+        let code = run_main()
+        std.os.exit(code)
     }
 }
