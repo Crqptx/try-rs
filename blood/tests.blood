@@ -74,6 +74,8 @@ test "shell wrappers embed fallback binary" {
     assert bash.contains("TRY_RS_SHELL=bash")
     assert bash.contains("TRY_RS_OUTPUT_FILE=\"$$out_file\"")
     assert bash.contains("command \"$$bin\"")
+    assert bash.contains(r#"local out_dir="${TMPDIR:-${TEMP:-${TMP:-/tmp}}}""#)
+    assert bash.contains("cygpath -m")
     let zsh = try_rs.shell.render_shell_content("zsh", exe)
     assert zsh.contains("if [ -x 'C:\\tools\\try-rs-blood.exe' ]; then")
     assert zsh.contains("whence -p try-rs")
@@ -84,6 +86,8 @@ test "shell wrappers embed fallback binary" {
     assert fish.contains("command -q try-rs")
     assert fish.contains("TRY_RS_SHELL=fish")
     assert fish.contains("TRY_RS_OUTPUT_FILE=\"$$out_file\"")
+    assert fish.contains("set -q TMPDIR")
+    assert fish.contains("cygpath -m")
     let ps = try_rs.shell.render_shell_content("powershell", exe)
     assert ps.contains("Test-Path -LiteralPath 'C:\\tools\\try-rs-blood.exe' -PathType Leaf")
     assert ps.contains("TRY_RS_SHELL = 'powershell'")
@@ -95,6 +99,7 @@ test "shell wrappers embed fallback binary" {
     assert plain.contains("command try-rs")
     assert plain.contains("TRY_RS_SHELL=bash")
     assert plain.contains("TRY_RS_OUTPUT_FILE=\"$$out_file\"")
+    assert plain.contains("cygpath -m")
 }
 
 test "direct invocation hint" {

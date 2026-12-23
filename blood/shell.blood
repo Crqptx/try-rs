@@ -197,10 +197,19 @@ fn fish_picker_function(exe: str) -> str {
     if set -q TRY_RS_PICKER_HEIGHT
         set picker_args $picker_args --inline-height $TRY_RS_PICKER_HEIGHT
     end
-    set out_file (mktemp 2>/dev/null)
-    if test -z "$out_file"
-        set out_file /tmp/try-rs.$fish_pid.(random).out
+    set out_dir /tmp
+    if set -q TMPDIR; and test -n "$TMPDIR"
+        set out_dir $TMPDIR
+    else if set -q TEMP; and test -n "$TEMP"
+        set out_dir $TEMP
+    else if set -q TMP; and test -n "$TMP"
+        set out_dir $TMP
     end
+    if type -q cygpath
+        set out_dir (cygpath -m "$out_dir")
+    end
+    set out_suffix (random)
+    set out_file "$out_dir/try-rs.$fish_pid.$out_suffix.out"
     TRY_RS_SHELL=fish TRY_RS_OUTPUT_FILE="$out_file" command @@CMD@@ $picker_args
     set command_status $status
     set command ""
@@ -232,10 +241,19 @@ fn fish_wrapper(exe: str) -> str {
             command @@CMD@@ $argv; return
         end
     end
-    set out_file (mktemp 2>/dev/null)
-    if test -z "$out_file"
-        set out_file /tmp/try-rs.$fish_pid.(random).out
+    set out_dir /tmp
+    if set -q TMPDIR; and test -n "$TMPDIR"
+        set out_dir $TMPDIR
+    else if set -q TEMP; and test -n "$TEMP"
+        set out_dir $TEMP
+    else if set -q TMP; and test -n "$TMP"
+        set out_dir $TMP
     end
+    if type -q cygpath
+        set out_dir (cygpath -m "$out_dir")
+    end
+    set out_suffix (random)
+    set out_file "$out_dir/try-rs.$fish_pid.$out_suffix.out"
     TRY_RS_SHELL=fish TRY_RS_OUTPUT_FILE="$out_file" command @@CMD@@ $argv
     set command_status $status
     set command ""
@@ -258,7 +276,11 @@ fn posix_wrapper(shell_name: str, exe: str) -> str {
             -h|--help|-V|--version|--setup|--setup-stdout|--setup-clear|--completions) command try-rs "$@"; return ;;
         esac
     done
-    local out_file="${TMPDIR:-/tmp}/try-rs.$$.${RANDOM:-0}"
+    local out_dir="${TMPDIR:-${TEMP:-${TMP:-/tmp}}}"
+    if command -v cygpath >/dev/null 2>&1; then
+        out_dir="$(cygpath -m "$out_dir")"
+    fi
+    local out_file="$out_dir/try-rs.$$.${RANDOM:-0}"
     rm -f "$out_file"
     TRY_RS_SHELL=@@SHELL@@ TRY_RS_OUTPUT_FILE="$out_file" command try-rs "$@"
     local command_status=$?
@@ -288,7 +310,11 @@ fn posix_wrapper(shell_name: str, exe: str) -> str {
             -h|--help|-V|--version|--setup|--setup-stdout|--setup-clear|--completions) command "$bin" "$@"; return ;;
         esac
     done
-    local out_file="${TMPDIR:-/tmp}/try-rs.$$.${RANDOM:-0}"
+    local out_dir="${TMPDIR:-${TEMP:-${TMP:-/tmp}}}"
+    if command -v cygpath >/dev/null 2>&1; then
+        out_dir="$(cygpath -m "$out_dir")"
+    fi
+    local out_file="$out_dir/try-rs.$$.${RANDOM:-0}"
     rm -f "$out_file"
     TRY_RS_SHELL=@@SHELL@@ TRY_RS_OUTPUT_FILE="$out_file" command "$bin" "$@"
     local command_status=$?

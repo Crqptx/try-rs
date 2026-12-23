@@ -947,7 +947,7 @@ fn build_left_row(app: App, width: u64, y: u64, main_top: u64, main_bottom: u64,
 }
 
 fn right_legend_h(app: App, inner_rows: u64) -> u64 {
-    if legend_on(app) && inner_rows >= 8u64 { 4u64 } else { 0u64 }
+    if legend_on(app) && inner_rows >= 8u64 { 5u64 } else { 0u64 }
 }
 
 fn right_detail_row(mut l: Line, app: App, idx: u64, content_rows: u64, inner_w: u64) needs { std.sys.Clock, std.os.Libc } {
@@ -1058,13 +1058,13 @@ fn right_legend_row(mut l: Line, app: App, li: u64, inner_w: u64) {
         push_badge(mut l, "G", "Go", app.theme.icon_go, dim)
         l.text("  ", dim)
         push_badge(mut l, "P", "Python", app.theme.icon_python, dim)
-        l.text("  ", dim)
-        push_badge(mut l, "N", "Node", app.theme.icon_mise, dim)
     } else if li == 3u64 {
+        push_badge(mut l, "N", "Node", app.theme.icon_mise, dim)
+        l.text("  ", dim)
         push_badge(mut l, "M", "Maven", app.theme.icon_maven, dim)
         l.text("  ", dim)
         push_badge(mut l, "g", "git", app.theme.icon_git, dim)
-        l.text("  ", dim)
+    } else if li == 4u64 {
         push_badge(mut l, "●", "cwd", app.theme.list_match_fg, dim)
         l.text("  ", dim)
         push_badge(mut l, "d", "folder", app.theme.icon_folder, dim)
