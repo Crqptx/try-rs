@@ -240,6 +240,104 @@ pub fn bench_fuzzy_filter(mut b: std.perf.Bencher) -> u64 {
     acc
 }
 
+fn old_fuzzy_match(hay: str, needle: str) -> (i64, Vec<u64>) {
+    // Verbatim pre-fix algorithm: re-lowers both strings per call.
+    let hits: Vec<u64> = std.Vec.new()
+    let h = try_rs.utils.to_ascii_lower(hay)
+    let n = try_rs.utils.to_ascii_lower(needle)
+    if n.len() == 0u64 { return (1i64, hits) }
+    if h.len() == 0u64 || n.len() > h.len() { return (-1i64, hits) }
+    let hb: [u8] = h
+    let nb: [u8] = n
+    let hi: u64 = 0u64
+    let ni: u64 = 0u64
+    let last: u64 = 0u64
+    let score: i64 = 1000i64
+    let first: bool = true
+    while ni < nb.len() {
+        let want: u8 = nb[ni]
+        let found: bool = false
+        while hi < hb.len() {
+            if hb[hi] == want {
+                if first {
+                    score = score - (hi.to_i64() * 2i64)
+                    first = false
+                } else {
+                    let gap: u64 = hi - last
+                    if gap > 1u64 { score = score - (gap.to_i64() * 3i64) }
+                }
+                last = hi
+                hits.push(hi)
+                hi = hi + 1u64
+                found = true
+                break
+            }
+            hi = hi + 1u64
+        }
+        if !found {
+            hits.clear()
+            return (-1i64, hits)
+        }
+        ni = ni + 1u64
+    }
+    if score <= 0i64 { score = 1i64 }
+    (score, hits)
+}
+
+pub fn bench_old_fuzzy_filter(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0u64
+    let names: Vec<str> = std.Vec.new()
+    for i in 0..500u64 {
+        let s: str = "folder-${i}-experiment"
+        names.push(s)
+    }
+    while b.step() {
+        for i in 0..names.len() {
+            let (score, hits) = old_fuzzy_match(names[i].clone(), "fexp")
+            acc = acc + (if score >= 0i64 { 1u64 } else { 0u64 }) + hits.len()
+        }
+    }
+    acc
+}
+
+pub fn bench_old_sort_scores(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0u64
+    while b.step() {
+        let items: Vec<(i64, str)> = std.Vec.new()
+        for i in 0..500u64 {
+            let score: i64 = ((i * 48271u64) % 997u64).to_i64()
+            items.push((score, "entry-${i}"))
+        }
+        let si = 1u64
+        while si < items.len() {
+            let cur = items[si].clone()
+            let sj = si
+            while sj > 0u64 && items[sj - 1u64].0 < cur.0 {
+                items[sj] = items[sj - 1u64].clone()
+                sj = sj - 1u64
+            }
+            items[sj] = cur
+            si = si + 1u64
+        }
+        acc = acc + items[0].0.to_u64()
+    }
+    acc
+}
+
+pub fn bench_new_sort_scores(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0u64
+    while b.step() {
+        let items: Vec<(i64, str)> = std.Vec.new()
+        for i in 0..500u64 {
+            let score: i64 = ((i * 48271u64) % 997u64).to_i64()
+            items.push((score, "entry-${i}"))
+        }
+        items.sort_by { (a: (i64, str), b: (i64, str)) -> std.Ordering => b.0.cmp(a.0) }
+        acc = acc + items[0].0.to_u64()
+    }
+    acc
+}
+
 pub fn bench_quote_and_join(mut b: std.perf.Bencher) -> u64 {
     let acc: u64 = 0u64
     while b.step() {
